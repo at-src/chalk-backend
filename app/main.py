@@ -7,12 +7,13 @@ from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.responses import StreamingResponse
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 from app.config import API_PREFIX, AUDIO_DIRECTORY, CHALK_REALTIME_MODEL, OPENAI_API_KEY, UPLOADS_DIRECTORY
 from app.database import Base, engine, get_session
 from app.models import LLMArtifact
 from app.repositories import LessonRepository
-from app.schemas import ArtifactCreate, AttachmentRead, LearnerInputCreate, LearnerInputRead, LessonCreate, LessonRead, NotebookEntryCreate, NotebookEntryRead
+from app.schemas import ArtifactCreate, AttachmentRead, LearnerInputCreate, LearnerInputRead, LessonCreate, LessonRead, LessonSnapshot, LessonUpdate, NotebookEntryCreate, NotebookEntryRead, ProfileCreate, ProfileRead
 from app.services import LessonService
 from app.lesson_contracts import LessonTurnRequest
 from app.lesson_engine import LessonTurnOrchestrator
@@ -20,12 +21,15 @@ from app.lesson_engine import LessonTurnOrchestrator
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(engine)
+    if "profile_id" not in {column["name"] for column in inspect(engine).get_columns("lessons")}:
+        with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE lessons ADD COLUMN profile_id CHAR(32)"))
     yield
 
 app = FastAPI(title="Chalk API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -81,10 +85,48 @@ async def create_realtime_offer(payload: dict):
 
 @app.get("/health")
 def health(): return {"status": "ok"}
+@app.post(f"{API_PREFIX}/profiles", response_model=ProfileRead, status_code=201)
+def create_profile(data: ProfileCreate, repo: LessonRepository = Depends(repository)): return repo.create_or_get_profile(data.name)
+@app.get(f"{API_PREFIX}/profiles", response_model=list[ProfileRead])
+def list_profiles(repo: LessonRepository = Depends(repository)): return repo.list_profiles()
+@app.get(f"{API_PREFIX}/profiles/{{profile_id}}", response_model=ProfileRead)
+def get_profile(profile_id: UUID, repo: LessonRepository = Depends(repository)):
+    profile = repo.get_profile(profile_id)
+    if not profile: raise HTTPException(404, "Profile not found.")
+    return profile
+@app.delete(f"{API_PREFIX}/profiles/{{profile_id}}/memory", response_model=ProfileRead)
+def forget_profile_memory(profile_id: UUID, repo: LessonRepository = Depends(repository)):
+    profile = repo.forget_profile_memory(profile_id)
+    if not profile: raise HTTPException(404, "Profile not found.")
+    return profile
 @app.post(f"{API_PREFIX}/lessons", response_model=LessonRead, status_code=201)
-def create_lesson(data: LessonCreate, repo: LessonRepository = Depends(repository)): return repo.create(data)
+def create_lesson(data: LessonCreate, repo: LessonRepository = Depends(repository)):
+    if not repo.get_profile(data.profile_id): raise HTTPException(422, "A valid Chalk profile is required.")
+    return repo.create(data)
+@app.patch(f"{API_PREFIX}/lessons/{{lesson_id}}", response_model=LessonRead)
+def update_lesson(lesson_id: UUID, data: LessonUpdate, repo: LessonRepository = Depends(repository)):
+    lesson = repo.update_title(lesson_id, data.title)
+    if not lesson: raise HTTPException(404, "Lesson not found.")
+    return lesson
 @app.get(f"{API_PREFIX}/lessons", response_model=list[LessonRead])
-def list_lessons(repo: LessonRepository = Depends(repository)): return repo.list()
+def list_lessons(profile_id: UUID | None = None, repo: LessonRepository = Depends(repository)): return repo.list(profile_id)
+@app.get(f"{API_PREFIX}/lessons/{{lesson_id}}/snapshot", response_model=LessonSnapshot)
+def lesson_snapshot(lesson_id: UUID, repo: LessonRepository = Depends(repository)):
+    lesson = LessonService(repo).lesson_or_404(lesson_id)
+    beats = []
+    for artifact in repo.list_artifacts(lesson_id, "lesson_beat"):
+        payload = json.loads(artifact.payload)
+        beat = payload.get("beat", {})
+        beats.append({
+            "id": f"{artifact.id}-{beat.get('id', 'beat')}",
+            "goal": beat.get("goal", "Saved board"),
+            "note": beat.get("notebook_note", ""),
+            "narration": beat.get("narration", ""),
+            "operations": payload.get("board_snapshot", []),
+            "board_version": payload.get("board_version", 0),
+        })
+    beats.sort(key=lambda item: item.pop("board_version"))
+    return {"lesson": lesson, "notebook_entries": repo.list_notebook_entries(lesson_id), "board_state": repo.latest_artifact_payload(lesson_id, "board_state") or {"version": 0, "ops": []}, "lesson_pages": beats}
 @app.get(f"{API_PREFIX}/lessons/{{lesson_id}}/notebook-entries", response_model=list[NotebookEntryRead])
 def list_notebook_entries(lesson_id: UUID, repo: LessonRepository = Depends(repository)):
     LessonService(repo).lesson_or_404(lesson_id)

@@ -2,14 +2,30 @@ from datetime import datetime
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
+class ProfileCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=80)
+
+class ProfileRead(ProfileCreate):
+    model_config = ConfigDict(from_attributes=True)
+    id: UUID
+    memory_summary: str | None
+    created_at: datetime
+
 class LessonCreate(BaseModel):
     title: str = Field(min_length=1, max_length=255)
     subject: str | None = None
+    profile_id: UUID
 class LessonRead(LessonCreate):
     model_config = ConfigDict(from_attributes=True)
+    profile_id: UUID | None = None
     id: UUID
     status: str
     created_at: datetime
+
+class LessonUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
+
 class NotebookEntryCreate(BaseModel):
     entry_type: str
     content: str
@@ -19,6 +35,19 @@ class NotebookEntryRead(NotebookEntryCreate):
     id: UUID
     lesson_id: UUID
     created_at: datetime
+
+class LessonPageSnapshot(BaseModel):
+    id: str
+    goal: str
+    note: str
+    narration: str
+    operations: list[dict]
+
+class LessonSnapshot(BaseModel):
+    lesson: LessonRead
+    notebook_entries: list[NotebookEntryRead]
+    board_state: dict
+    lesson_pages: list[LessonPageSnapshot]
 
 class BoardSelection(BaseModel):
     x: float = Field(ge=0, le=100)

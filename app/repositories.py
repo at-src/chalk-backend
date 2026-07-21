@@ -1,16 +1,75 @@
 import json
 from uuid import UUID
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from app.models import Lesson, NotebookEntry, LLMArtifact
+from app.models import Lesson, NotebookEntry, LLMArtifact, Profile
 from app.schemas import ArtifactCreate, LearnerInputCreate, LessonCreate, NotebookEntryCreate
 
 class LessonRepository:
     def __init__(self, session: Session): self.session = session
     def create(self, data: LessonCreate):
         item = Lesson(**data.model_dump()); self.session.add(item); self.session.commit(); self.session.refresh(item); return item
-    def list(self): return list(self.session.scalars(select(Lesson).order_by(Lesson.created_at.desc())))
+    def list(self, profile_id: UUID | None = None):
+        query = select(Lesson).order_by(Lesson.created_at.desc())
+        if profile_id:
+            query = query.where(Lesson.profile_id == profile_id)
+        query = query.where(select(NotebookEntry.id).where(NotebookEntry.lesson_id == Lesson.id).exists())
+        return list(self.session.scalars(query))
     def get(self, lesson_id: UUID): return self.session.get(Lesson, lesson_id)
+    def update_title(self, lesson_id: UUID, title: str):
+        lesson = self.get(lesson_id)
+        if not lesson:
+            return None
+        lesson.title = title
+        self.session.commit(); self.session.refresh(lesson)
+        return lesson
+    def get_profile(self, profile_id: UUID): return self.session.get(Profile, profile_id)
+    def list_profiles(self): return list(self.session.scalars(select(Profile).order_by(Profile.created_at.desc())))
+    def create_or_get_profile(self, name: str):
+        clean_name = " ".join(name.split())
+        profile = self.session.scalar(select(Profile).where(func.lower(Profile.name) == clean_name.lower()).limit(1))
+        if profile:
+            return profile
+        profile = Profile(name=clean_name)
+        self.session.add(profile); self.session.commit(); self.session.refresh(profile)
+        return profile
+    def get_profile_memory(self, profile_id: UUID):
+        profile = self.get_profile(profile_id)
+        empty = {"level": None, "goals": [], "mastered": [], "struggling": [], "pace_notes": None, "last_topic": None}
+        if not profile or not profile.memory_summary:
+            return empty
+        try:
+            memory = json.loads(profile.memory_summary)
+            return memory if isinstance(memory, dict) else empty
+        except json.JSONDecodeError:
+            return empty
+    def update_profile_memory(self, profile_id: UUID, memory: dict):
+        profile = self.get_profile(profile_id)
+        if not profile:
+            return None
+        profile.memory_summary = json.dumps(memory, ensure_ascii=False)
+        self.session.commit(); self.session.refresh(profile)
+        return profile
+    def forget_profile_memory(self, profile_id: UUID):
+        profile = self.get_profile(profile_id)
+        if not profile:
+            return None
+        profile.memory_summary = None
+        self.session.commit(); self.session.refresh(profile)
+        return profile
+    def recent_profile_context(self, profile_id: UUID, exclude_lesson_id: UUID, limit: int = 12):
+        query = (
+            select(NotebookEntry, Lesson.title)
+            .join(Lesson, NotebookEntry.lesson_id == Lesson.id)
+            .where(
+                Lesson.profile_id == profile_id,
+                Lesson.id != exclude_lesson_id,
+                NotebookEntry.entry_type.in_({"learner_input", "generated_note"}),
+            )
+            .order_by(NotebookEntry.created_at.desc())
+            .limit(limit)
+        )
+        return list(self.session.execute(query))
     def get_notebook_entry(self, lesson_id: UUID, entry_id: UUID):
         return self.session.scalar(select(NotebookEntry).where(NotebookEntry.id == entry_id, NotebookEntry.lesson_id == lesson_id))
     def list_notebook_entries(self, lesson_id: UUID):
@@ -20,6 +79,13 @@ class LessonRepository:
     def latest_artifact_payload(self, lesson_id: UUID, artifact_type: str):
         item = self.session.scalar(select(LLMArtifact).where(LLMArtifact.lesson_id == lesson_id, LLMArtifact.artifact_type == artifact_type).order_by(LLMArtifact.created_at.desc()))
         return json.loads(item.payload) if item else None
+    def list_artifacts(self, lesson_id: UUID, artifact_type: str):
+        return list(self.session.scalars(select(LLMArtifact).where(LLMArtifact.lesson_id == lesson_id, LLMArtifact.artifact_type == artifact_type).order_by(LLMArtifact.created_at.asc())))
+    def update_status(self, lesson_id: UUID, status: str):
+        lesson = self.get(lesson_id)
+        if lesson:
+            lesson.status = status
+            self.session.commit()
     def get_input_attachments(self, lesson_id: UUID, entry_id: UUID):
         links = self.session.scalars(select(LLMArtifact).where(LLMArtifact.lesson_id == lesson_id, LLMArtifact.artifact_type == "input_attachments")).all()
         attachment_ids = []
