@@ -13,6 +13,19 @@ class LessonRead(LessonCreate):
 class NotebookEntryCreate(BaseModel):
     entry_type: str
     content: str
+
+class LearnerInputCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=12_000)
+    source: str = Field(pattern="^(text|voice)$")
+    transcript_id: str | None = Field(default=None, max_length=255)
+
+class LearnerInputRead(BaseModel):
+    id: UUID
+    lesson_id: UUID
+    text: str
+    source: str
+    created_at: datetime
+
 class ArtifactCreate(BaseModel):
     artifact_type: str
     payload: dict

@@ -4,3 +4,6 @@ __pycache__/
 *.egg-info/
 *.pyc
 api.log
+api-out.log
+api-err.log
+.env
