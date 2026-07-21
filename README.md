@@ -14,6 +14,19 @@ uvicorn app.main:app --reload
 Set `OPENAI_API_KEY` in `.env` before using live voice input. This is the only
 place a secret is configured; the browser never receives the OpenAI API key.
 
+For deployment, set `CHALK_ALLOWED_ORIGINS` to the comma-separated frontend
+origins allowed to call the API, such as `https://chalk.vercel.app`. Localhost
+origins remain the default when this variable is omitted.
+
+## EC2 deployment
+
+The `deploy/` directory contains the `systemd` service and Caddy reverse-proxy
+configuration used by the judging demo. Install the project at
+`/opt/chalk-backend`, create its virtual environment at
+`/opt/chalk-backend/.venv`, copy `.env` separately, then enable
+`deploy/chalk-api.service`. Caddy terminates HTTPS and proxies only to Uvicorn
+on `127.0.0.1:8000`, so port 8000 does not need to be publicly exposed.
+
 The frontend calls `POST /api/v1/realtime/offer` with its browser WebRTC offer.
 The backend exchanges that offer with OpenAI Realtime, while the browser streams
 audio directly to the established WebRTC connection. OpenAI server VAD creates
@@ -23,7 +36,7 @@ natural speech turns and the completed transcript is saved through
 Up to six image attachments per learner turn are accepted as JPEG, PNG, WebP, or GIF files up to 10 MB each at
 `POST /api/v1/lessons/{lesson_id}/attachments`. They are stored under
 `data/uploads/` (ignored by Git), indexed as lesson artifacts, and linked to
-the next text or voice input for the future multimodal lesson engine.
+the next text or voice input for the multimodal lesson engine.
 
 ## Lesson engine
 
@@ -35,6 +48,10 @@ narration, and persistence separate:
 - The client receives only complete `board.op` events, never partial JSON.
 - Narration text streams per teaching beat while the corresponding operations animate.
 - Plans, generated notes, narration, and the board-state ledger are saved as artifacts.
+- A deterministic capacity pass starts a new numbered board only when the current board is full.
+- Mathematical lessons use structured LaTeX equation operations and optional Code Interpreter verification.
+- Clarifications use shorter focused turns while new topics retain full multi-beat lessons.
+- Follow-ups resolve clicks against the exact saved board page the learner selected.
 
 Set `CHALK_PLANNER_MODEL` in `.env` to change the model without code changes.
 Each completed step is also synthesized with `gpt-4o-mini-tts` and exposed as a

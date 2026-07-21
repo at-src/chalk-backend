@@ -32,6 +32,16 @@ class TextOperation(StrictModel):
     align: Literal["left", "center"]
 
 
+class EquationOperation(StrictModel):
+    id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
+    op: Literal["equation"]
+    latex: str = Field(min_length=1, max_length=240)
+    at: Point
+    width: float = Field(ge=10, le=82)
+    color: Color
+    align: Literal["left", "center"]
+
+
 class LineOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     op: Literal["line", "arrow"]
@@ -117,6 +127,7 @@ class CalloutOperation(StrictModel):
 BoardOperation = (
     ClearOperation
     | TextOperation
+    | EquationOperation
     | LineOperation
     | ShapeOperation
     | DotOperation
@@ -137,12 +148,18 @@ class LessonBeat(StrictModel):
     board_ops: list[BoardOperation] = Field(min_length=2, max_length=5)
 
 
+class LessonSource(StrictModel):
+    title: str = Field(min_length=1, max_length=160)
+    url: str = Field(min_length=8, max_length=1000)
+
+
 class LessonPlan(StrictModel):
     title: str = Field(min_length=1, max_length=80)
     lesson_kicker: str = Field(min_length=1, max_length=42)
     board_intro: str = Field(min_length=1, max_length=160)
     density: Literal["concise", "balanced", "detailed"]
-    beats: list[LessonBeat] = Field(min_length=3, max_length=5)
+    beats: list[LessonBeat] = Field(min_length=1, max_length=5)
+    sources: list[LessonSource] = Field(max_length=6)
 
 
 class LessonTurnRequest(StrictModel):

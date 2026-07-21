@@ -38,20 +38,28 @@ class NotebookEntryRead(NotebookEntryCreate):
 
 class LessonPageSnapshot(BaseModel):
     id: str
+    page_number: int
     goal: str
     note: str
     narration: str
     operations: list[dict]
+    audio_clips: list[dict] = Field(default_factory=list)
+
+class LessonSourceRead(BaseModel):
+    title: str
+    url: str
 
 class LessonSnapshot(BaseModel):
     lesson: LessonRead
     notebook_entries: list[NotebookEntryRead]
     board_state: dict
     lesson_pages: list[LessonPageSnapshot]
+    sources: list[LessonSourceRead]
 
 class BoardSelection(BaseModel):
     x: float = Field(ge=0, le=100)
     y: float = Field(ge=0, le=75)
+    page_number: int | None = Field(default=None, ge=1)
 
 class LearnerInputCreate(BaseModel):
     text: str = Field(min_length=1, max_length=12_000)

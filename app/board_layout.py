@@ -38,6 +38,12 @@ def _text_box(operation: dict[str, Any], at: dict[str, float] | None = None) -> 
     point = at or operation.get("at")
     if not point:
         return None
+    if operation.get("op") == "equation":
+        latex = str(operation.get("latex") or "")
+        width = min(float(operation.get("width") or 42), max(12, len(latex) * 1.15))
+        rows = max(1, latex.count(r"\\") + latex.count(r"\begin{aligned}") + 1)
+        height = min(22, 5.5 * rows)
+        return point["x"], point["y"] - height / 2, point["x"] + width, point["y"] + height / 2
     text = str(operation.get("text") or "")
     size = operation.get("size") or "m"
     char_width = {"s": 1.25, "m": 1.7, "l": 2.05}.get(size, 1.7)
@@ -132,6 +138,80 @@ def _samples(start: dict[str, float], end: dict[str, float], step: float = 5) ->
     return [{"x": start["x"] + (end["x"] - start["x"]) * index / count, "y": start["y"] + (end["y"] - start["y"]) * index / count} for index in range(count + 1)]
 
 
+def _segment_distance(point: dict[str, float], start: dict[str, float], end: dict[str, float]) -> float:
+    dx, dy = end["x"] - start["x"], end["y"] - start["y"]
+    if not dx and not dy:
+        return hypot(point["x"] - start["x"], point["y"] - start["y"])
+    ratio = _clamp(((point["x"] - start["x"]) * dx + (point["y"] - start["y"]) * dy) / (dx * dx + dy * dy), 0, 1)
+    return hypot(point["x"] - (start["x"] + ratio * dx), point["y"] - (start["y"] + ratio * dy))
+
+
+def operations_near_point(operations: list[dict[str, Any]], x: float, y: float, limit: int = 3) -> list[dict[str, str]]:
+    """Resolve a board click to the nearest meaningful drawn elements."""
+    point = {"x": float(x), "y": float(y)}
+    ranked: list[tuple[float, dict[str, str]]] = []
+    for operation in operations:
+        kind = str(operation.get("op") or "")
+        if kind == "clear":
+            continue
+        box = _shape_box(operation) or _text_box(operation)
+        if box:
+            nearest_x = _clamp(point["x"], box[0], box[2])
+            nearest_y = _clamp(point["y"], box[1], box[3])
+            distance = hypot(point["x"] - nearest_x, point["y"] - nearest_y)
+        elif kind in {"line", "arrow"} and operation.get("start") and operation.get("end"):
+            distance = _segment_distance(point, operation["start"], operation["end"])
+        elif kind == "curve" and len(operation.get("points") or []) > 1:
+            points = operation["points"]
+            distance = min(_segment_distance(point, points[index], points[index + 1]) for index in range(len(points) - 1))
+        elif kind == "callout" and operation.get("around") and operation.get("target"):
+            distance = min(hypot(point["x"] - operation["around"]["x"], point["y"] - operation["around"]["y"]), _segment_distance(point, operation["around"], operation["target"]))
+        else:
+            continue
+        label = operation.get("label") or operation.get("text") or operation.get("latex") or operation.get("title") or kind
+        ranked.append((distance, {"id": str(operation.get("id") or ""), "type": kind, "label": str(label)[:90]}))
+    return [item for distance, item in sorted(ranked, key=lambda pair: pair[0])[:limit] if distance <= 12]
+
+
+def board_should_turn_page(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> bool:
+    """Start a clean board before a beat when the current writing area is genuinely full."""
+    visible = [operation for operation in existing if operation.get("op") != "clear"]
+    if not visible:
+        return False
+
+    def occupied_ratio(operations: list[dict[str, Any]]) -> float:
+        columns, rows = 24, 14
+        occupied: set[tuple[int, int]] = set()
+        for operation in operations:
+            box = _shape_box(operation) or _text_box(operation)
+            if box:
+                left = max(0, min(columns - 1, int(box[0] / 100 * columns)))
+                right = max(0, min(columns - 1, int(box[2] / 100 * columns)))
+                top = max(0, min(rows - 1, int(max(14, box[1]) / 75 * rows)))
+                bottom = max(0, min(rows - 1, int(box[3] / 75 * rows)))
+                for row in range(top, bottom + 1):
+                    for column in range(left, right + 1):
+                        occupied.add((column, row))
+            elif operation.get("op") in {"line", "arrow"} and operation.get("start") and operation.get("end"):
+                for point in _samples(operation["start"], operation["end"], 3):
+                    occupied.add((max(0, min(columns - 1, int(point["x"] / 100 * columns))), max(0, min(rows - 1, int(point["y"] / 75 * rows)))))
+            elif operation.get("op") == "curve":
+                for point in operation.get("points") or []:
+                    occupied.add((max(0, min(columns - 1, int(point["x"] / 100 * columns))), max(0, min(rows - 1, int(point["y"] / 75 * rows)))))
+        usable_cells = columns * (rows - 2)
+        return len(occupied) / usable_cells
+
+    projected = [*visible, *[operation for operation in incoming if operation.get("op") != "clear"]]
+    current_load = occupied_ratio(visible)
+    projected_load = occupied_ratio(projected)
+    return (
+        len(visible) >= 20
+        or current_load >= 0.58
+        or (len(visible) >= 13 and projected_load >= 0.68)
+        or (len(projected) >= 23 and projected_load >= 0.52)
+    )
+
+
 def _cap_arrow(operation: dict[str, Any], max_length: float = 30) -> None:
     start, end = operation.get("start"), operation.get("end")
     if not start or not end:
@@ -204,6 +284,9 @@ def sanitize_operations(operations: list[dict[str, Any]], existing_operations: l
             operation["text"] = str(operation.get("text") or "")[:110]
             if len(operation["text"]) > 32 and operation.get("size") == "l":
                 operation["size"] = "m"
+        if operation.get("op") == "equation":
+            operation["latex"] = str(operation.get("latex") or "")[:240]
+            operation["width"] = _clamp(operation.get("width") or 42, 10, 82)
         if operation.get("op") in {"box", "ellipse", "axes"} and operation["at"]:
             operation["width"] = _clamp(operation.get("width") or 12, 8, 96 - operation["at"]["x"])
             operation["height"] = _clamp(operation.get("height") or 8, 6, 72 - operation["at"]["y"])
@@ -266,7 +349,7 @@ def sanitize_operations(operations: list[dict[str, Any]], existing_operations: l
     # that cannot be made readable is omitted instead of being painted atop a
     # diagram; narration still conveys it.
     for operation in normalized:
-        if operation.get("op") != "text" or not operation.get("at"):
+        if operation.get("op") not in {"text", "equation"} or not operation.get("at"):
             continue
         origin = _copy_point(operation["at"])
 

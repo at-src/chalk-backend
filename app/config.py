@@ -8,6 +8,10 @@ AUDIO_DIRECTORY = PROJECT_ROOT / "data" / "audio"
 load_dotenv(PROJECT_ROOT / ".env")
 API_PREFIX = "/api/v1"
 DATABASE_URL = os.getenv("CHALK_DATABASE_URL", f"sqlite:///{PROJECT_ROOT / 'data' / 'chalk.db'}")
+ALLOWED_ORIGINS = [origin.strip() for origin in os.getenv(
+    "CHALK_ALLOWED_ORIGINS",
+    "http://localhost:5173,http://127.0.0.1:5173",
+).split(",") if origin.strip()]
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 CHALK_PLANNER_MODEL = os.getenv("CHALK_PLANNER_MODEL", "gpt-5.6-sol")
 CHALK_REASONING_EFFORT = os.getenv("CHALK_REASONING_EFFORT", "medium")

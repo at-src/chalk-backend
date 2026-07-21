@@ -7,11 +7,12 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from uuid import uuid4
 import httpx
 from fastapi import HTTPException
 from app.config import AUDIO_DIRECTORY, CHALK_PLANNER_MODEL, CHALK_REASONING_EFFORT, CHALK_TTS_MODEL, CHALK_TTS_VOICE, OPENAI_API_KEY, UPLOADS_DIRECTORY
-from app.board_layout import sanitize_operations
+from app.board_layout import board_should_turn_page, operations_near_point, sanitize_operations
 from app.lesson_contracts import LessonBeat, LessonPlan, LessonTurnRequest, MemoryCoachResult
 from app.lesson_prompts import MEMORY_COACH_INSTRUCTIONS, PLANNER_INSTRUCTIONS
 from app.repositories import LessonRepository
@@ -89,6 +90,7 @@ class OpenAIResponsesClient:
     def __init__(self, api_key: str, model: str):
         self.headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         self.model = model
+        self.web_sources: list[str] = []
 
     async def stream_plan(self, input_content: list[dict[str, Any]], board_state: dict[str, Any], density_preference: str, lesson_context: str) -> AsyncIterator[str]:
         payload = {
@@ -97,6 +99,9 @@ class OpenAIResponsesClient:
             "instructions": PLANNER_INSTRUCTIONS,
             "input": [{"role": "user", "content": input_content + [{"type": "input_text", "text": f"Recent lesson context:\n{lesson_context}\n\nCurrent board state: {json.dumps(board_state)}\nDensity preference: {density_preference}"}]}],
             "text": {"format": {"type": "json_schema", "name": "chalk_lesson_plan", "strict": True, "schema": LessonPlan.model_json_schema()}},
+            "tools": [{"type": "web_search", "search_context_size": "medium"}, {"type": "code_interpreter", "container": {"type": "auto"}}],
+            "tool_choice": "auto",
+            "include": ["web_search_call.action.sources"],
         }
         if self.model.startswith("gpt-5.6"):
             payload["reasoning"] = {"effort": CHALK_REASONING_EFFORT}
@@ -112,6 +117,13 @@ class OpenAIResponsesClient:
                     event = json.loads(line.removeprefix("data: "))
                     if event.get("type") == "response.output_text.delta":
                         yield event.get("delta", "")
+                    if event.get("type") == "response.output_item.done":
+                        item = event.get("item") or {}
+                        action = item.get("action") or {}
+                        for source in action.get("sources") or []:
+                            url = source.get("url")
+                            if isinstance(url, str) and url not in self.web_sources:
+                                self.web_sources.append(url)
 
     async def update_memory(self, learner_name: str, question: str, taught: str, current_memory: dict[str, Any]) -> MemoryCoachResult:
         payload = {
@@ -173,11 +185,27 @@ class LessonTurnOrchestrator:
         input_content = [{"type": "input_text", "text": learner_input.content}]
         for attachment in self.repository.get_input_attachments(lesson_id, request.input_id):
             input_content.append(self._image_content(attachment))
+        previous_board = self.repository.latest_artifact_payload(lesson_id, "board_state") or {"version": 0, "ops": []}
+        if "page_number" not in previous_board:
+            previous_board["page_number"] = max(1, len(self.repository.list_artifacts(lesson_id, "lesson_beat")))
         selection = self.repository.get_input_board_selection(lesson_id, request.input_id)
         if selection:
-            input_content.append({"type": "input_text", "text": f"The learner circled board coordinates x={selection['x']:.1f}, y={selection['y']:.1f}. Address that selected area directly."})
+            selected_board = previous_board
+            selected_page = selection.get("page_number")
+            if selected_page and selected_page != previous_board.get("page_number"):
+                page_artifacts = self.repository.list_artifacts(lesson_id, "lesson_beat")
+                for legacy_index, artifact in reversed(list(enumerate(page_artifacts, start=1))):
+                    payload = json.loads(artifact.payload)
+                    artifact_page = int(payload.get("board_page") or legacy_index)
+                    if artifact_page == int(selected_page):
+                        selected_board = {"page_number": selected_page, "ops": payload.get("board_snapshot", [])}
+                        break
+            resolved = operations_near_point(selected_board.get("ops", []), selection["x"], selection["y"])
+            detail = f" Nearby board elements: {json.dumps(resolved, ensure_ascii=False)}." if resolved else " No nearby labeled element was resolved, so use the coordinate and board state carefully."
+            page_detail = f" on Board {selected_page}" if selected_page else ""
+            input_content.append({"type": "input_text", "text": f"The learner selected board coordinates x={selection['x']:.1f}, y={selection['y']:.1f}{page_detail}.{detail} Address the selected area directly. Selected board state: {json.dumps(selected_board, ensure_ascii=False)}"})
+            self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="board_selection_resolution", payload={"notebook_entry_id": str(request.input_id), "selection": selection, "board_page": selected_page, "elements": resolved}))
 
-        previous_board = self.repository.latest_artifact_payload(lesson_id, "board_state") or {"version": 0, "ops": []}
         lesson = self.repository.get(lesson_id)
         recent_entries = self.repository.list_notebook_entries(lesson_id)[-14:]
         current_context = "\n".join(
@@ -198,6 +226,7 @@ class LessonTurnOrchestrator:
         lesson_context = f"Learner: {learner_name}\nStored learner memory:\n{json.dumps(learner_memory, ensure_ascii=False)}\n\nCurrent lesson:\n{current_context}\n\nRelevant earlier lessons:\n{earlier_context}"
         board_ops = list(previous_board["ops"])
         board_version = previous_board["version"]
+        board_page = int(previous_board.get("page_number") or 1)
         parser = LessonStepParser()
         pending_steps: deque[PendingStep] = deque()
         emitted_lesson = False
@@ -214,8 +243,12 @@ class LessonTurnOrchestrator:
                     yield "lesson.ready", metadata
                     emitted_lesson = True
                 while pending_steps and pending_steps[0].audio_task.done():
-                    event, board_version = await self._emit_step(lesson_id, pending_steps.popleft(), board_version, board_ops)
+                    event, board_version, board_page = await self._emit_step(lesson_id, pending_steps.popleft(), board_version, board_page, board_ops)
                     yield event
+        except asyncio.CancelledError:
+            for pending in pending_steps:
+                pending.audio_task.cancel()
+            raise
         except (httpx.HTTPError, ValueError) as error:
             yield "turn.failed", {"message": f"Unable to generate this lesson: {error}"}
             return
@@ -223,17 +256,36 @@ class LessonTurnOrchestrator:
         if not emitted_lesson:
             yield "turn.failed", {"message": "The lesson plan did not contain usable lesson metadata."}
             return
-        while pending_steps:
-            event, board_version = await self._emit_step(lesson_id, pending_steps.popleft(), board_version, board_ops)
-            yield event
+        try:
+            while pending_steps:
+                event, board_version, board_page = await self._emit_step(lesson_id, pending_steps.popleft(), board_version, board_page, board_ops)
+                yield event
+        except asyncio.CancelledError:
+            for pending in pending_steps:
+                pending.audio_task.cancel()
+            raise
 
         self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="lesson_plan", model=CHALK_PLANNER_MODEL, payload={"raw": raw_plan}))
-        self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="board_state", payload={"version": board_version, "ops": board_ops}))
+        self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="board_state", payload={"version": board_version, "page_number": board_page, "ops": board_ops}))
+        plan = LessonPlan.model_validate_json(raw_plan)
+        sources = [source.model_dump(mode="json") for source in plan.sources]
+        known_urls = {source["url"] for source in sources}
+        for url in planner.web_sources:
+            if url not in known_urls:
+                sources.append({"title": urlparse(url).netloc.removeprefix("www.") or "Source", "url": url})
+                known_urls.add(url)
+        previous_sources = (self.repository.latest_artifact_payload(lesson_id, "web_sources") or {}).get("sources", [])
+        combined_sources = []
+        for source in [*previous_sources, *sources]:
+            if source.get("url") and source["url"] not in {item["url"] for item in combined_sources}:
+                combined_sources.append(source)
+        if combined_sources:
+            self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="web_sources", payload={"sources": combined_sources[:12]}))
+            yield "sources.updated", {"sources": combined_sources[:12]}
         self.repository.update_status(lesson_id, "saved")
         yield "turn.completed", {"board_version": board_version}
         if lesson and lesson.profile_id:
             try:
-                plan = LessonPlan.model_validate_json(raw_plan)
                 taught = " ".join(beat.narration for beat in plan.beats)
                 coach = await planner.update_memory(learner_name, learner_input.content, taught, learner_memory)
                 self.repository.update_profile_memory(lesson.profile_id, coach.memory.model_dump(mode="json"))
@@ -241,15 +293,23 @@ class LessonTurnOrchestrator:
             except (httpx.HTTPError, HTTPException, ValueError):
                 pass
 
-    async def _emit_step(self, lesson_id, pending: PendingStep, board_version: int, board_ops: list[dict[str, Any]]) -> tuple[tuple[str, dict[str, Any]], int]:
+    async def _emit_step(self, lesson_id, pending: PendingStep, board_version: int, board_page: int, board_ops: list[dict[str, Any]]) -> tuple[tuple[str, dict[str, Any]], int, int]:
         try:
             audio = await pending.audio_task
         except httpx.HTTPError as error:
-            return ("turn.failed", {"message": f"Voice generation failed: {error}"}), board_version
+            return ("turn.failed", {"message": f"Voice generation failed: {error}"}), board_version, board_page
         raw_operations = [operation.model_dump(mode="json") for operation in pending.beat.board_ops]
         for index, operation in enumerate(raw_operations, start=1):
             operation["id"] = f"v{board_version + index}-{operation['id']}"
-        serialized_ops = sanitize_operations(raw_operations, existing_operations=board_ops)
+        clean_page_ops = sanitize_operations(raw_operations, existing_operations=[])
+        requested_page_turn = bool(board_ops and any(operation["op"] == "clear" for operation in raw_operations))
+        automatic_page_turn = board_should_turn_page(board_ops, clean_page_ops)
+        if requested_page_turn or automatic_page_turn:
+            board_page += 1
+            content_ops = [operation for operation in raw_operations if operation["op"] != "clear"]
+            serialized_ops = [{"id": f"v{board_version + 1}-page-{board_page}", "op": "clear"}, *sanitize_operations(content_ops, existing_operations=[])]
+        else:
+            serialized_ops = sanitize_operations(raw_operations, existing_operations=board_ops)
         for operation in serialized_ops:
             if operation["op"] == "clear":
                 board_ops.clear()
@@ -260,8 +320,8 @@ class LessonTurnOrchestrator:
         self.repository.add_notebook_entry(lesson_id, NotebookEntryCreate(entry_type="generated_note", content=pending.beat.notebook_note))
         self.repository.add_notebook_entry(lesson_id, NotebookEntryCreate(entry_type="lesson_transcript", content=pending.beat.narration))
         board_snapshot = [dict(operation) for operation in board_ops]
-        self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="lesson_beat", model=CHALK_PLANNER_MODEL, payload={"beat": pending.beat.model_dump(mode="json"), "board_snapshot": board_snapshot, "board_version": board_version, "audio_clip_id": str(clip.id)}))
-        return ("step.ready", {"beat_id": pending.beat.id, "goal": pending.beat.goal, "narration": pending.beat.narration, "notebook_note": pending.beat.notebook_note, "operations": serialized_ops, "board_snapshot": board_snapshot, "board_version": board_version, "audio_url": f"/api/v1/lessons/{lesson_id}/audio/{clip.id}"}), board_version
+        self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="lesson_beat", model=CHALK_PLANNER_MODEL, payload={"beat": pending.beat.model_dump(mode="json"), "operations": serialized_ops, "board_snapshot": board_snapshot, "board_version": board_version, "board_page": board_page, "audio_clip_id": str(clip.id)}))
+        return ("step.ready", {"beat_id": pending.beat.id, "goal": pending.beat.goal, "narration": pending.beat.narration, "notebook_note": pending.beat.notebook_note, "operations": serialized_ops, "board_snapshot": board_snapshot, "board_version": board_version, "board_page": board_page, "audio_url": f"/api/v1/lessons/{lesson_id}/audio/{clip.id}"}), board_version, board_page
 
     def _image_content(self, attachment: dict[str, Any]) -> dict[str, Any]:
         path = UPLOADS_DIRECTORY / attachment["stored_name"]

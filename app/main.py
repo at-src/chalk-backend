@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.responses import StreamingResponse
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
-from app.config import API_PREFIX, AUDIO_DIRECTORY, CHALK_REALTIME_MODEL, OPENAI_API_KEY, UPLOADS_DIRECTORY
+from app.config import ALLOWED_ORIGINS, API_PREFIX, AUDIO_DIRECTORY, CHALK_REALTIME_MODEL, OPENAI_API_KEY, UPLOADS_DIRECTORY
 from app.database import Base, engine, get_session
 from app.models import LLMArtifact
 from app.repositories import LessonRepository
@@ -29,7 +29,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Chalk API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -113,20 +113,30 @@ def list_lessons(profile_id: UUID | None = None, repo: LessonRepository = Depend
 @app.get(f"{API_PREFIX}/lessons/{{lesson_id}}/snapshot", response_model=LessonSnapshot)
 def lesson_snapshot(lesson_id: UUID, repo: LessonRepository = Depends(repository)):
     lesson = LessonService(repo).lesson_or_404(lesson_id)
-    beats = []
+    pages: dict[int, dict] = {}
+    legacy_page = 0
     for artifact in repo.list_artifacts(lesson_id, "lesson_beat"):
         payload = json.loads(artifact.payload)
         beat = payload.get("beat", {})
-        beats.append({
-            "id": f"{artifact.id}-{beat.get('id', 'beat')}",
-            "goal": beat.get("goal", "Saved board"),
-            "note": beat.get("notebook_note", ""),
-            "narration": beat.get("narration", ""),
-            "operations": payload.get("board_snapshot", []),
-            "board_version": payload.get("board_version", 0),
-        })
-    beats.sort(key=lambda item: item.pop("board_version"))
-    return {"lesson": lesson, "notebook_entries": repo.list_notebook_entries(lesson_id), "board_state": repo.latest_artifact_payload(lesson_id, "board_state") or {"version": 0, "ops": []}, "lesson_pages": beats}
+        if payload.get("board_page") is None:
+            legacy_page += 1
+            page_number = legacy_page
+        else:
+            page_number = int(payload["board_page"])
+        audio_url = f"{API_PREFIX}/lessons/{lesson_id}/audio/{payload['audio_clip_id']}" if payload.get("audio_clip_id") else None
+        page = pages.setdefault(page_number, {"id": f"board-{page_number}", "page_number": page_number, "goal": beat.get("goal", "Saved board"), "note": "", "narration": "", "operations": [], "audio_clips": [], "board_version": 0})
+        page["goal"] = beat.get("goal") or page["goal"]
+        page["note"] = "\n".join(filter(None, [page["note"], beat.get("notebook_note", "")]))
+        page["narration"] = "\n\n".join(filter(None, [page["narration"], beat.get("narration", "")]))
+        page["operations"] = payload.get("board_snapshot", [])
+        page["board_version"] = max(page["board_version"], int(payload.get("board_version", 0)))
+        if audio_url:
+            page["audio_clips"].append({"id": str(artifact.id), "goal": beat.get("goal", "Lesson step"), "note": beat.get("notebook_note", ""), "narration": beat.get("narration", ""), "operations": payload.get("operations", beat.get("board_ops", [])), "board_snapshot": payload.get("board_snapshot", []), "audio_url": audio_url, "board_page": page_number})
+    beats = sorted(pages.values(), key=lambda item: item["page_number"])
+    for page in beats:
+        page.pop("board_version", None)
+    sources = (repo.latest_artifact_payload(lesson_id, "web_sources") or {}).get("sources", [])
+    return {"lesson": lesson, "notebook_entries": repo.list_notebook_entries(lesson_id), "board_state": repo.latest_artifact_payload(lesson_id, "board_state") or {"version": 0, "ops": []}, "lesson_pages": beats, "sources": sources}
 @app.get(f"{API_PREFIX}/lessons/{{lesson_id}}/notebook-entries", response_model=list[NotebookEntryRead])
 def list_notebook_entries(lesson_id: UUID, repo: LessonRepository = Depends(repository)):
     LessonService(repo).lesson_or_404(lesson_id)
