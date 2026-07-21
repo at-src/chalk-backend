@@ -174,10 +174,31 @@ def operations_near_point(operations: list[dict[str, Any]], x: float, y: float, 
 
 
 def board_should_turn_page(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> bool:
-    """Start a clean board before a beat when the current writing area is genuinely full."""
+    """Start a clean board only when the next beat cannot be laid out cleanly."""
     visible = [operation for operation in existing if operation.get("op") != "clear"]
     if not visible:
         return False
+
+    content = [operation for operation in incoming if operation.get("op") != "clear"]
+    fitted = sanitize_operations(content, existing_operations=visible)
+    if len(fitted) < len(content):
+        return True
+
+    existing_obstacles: list[tuple[float, float, float, float, float]] = []
+    incoming_obstacles: list[tuple[float, float, float, float, float]] = []
+    existing_solids: list[Bounds] = []
+    incoming_solids: list[Bounds] = []
+    for operation in visible:
+        _register_operation(dict(operation), existing_obstacles, existing_solids)
+    for operation in fitted:
+        _register_operation(dict(operation), incoming_obstacles, incoming_solids)
+    collision_pressure = sum(
+        _overlap_area(old[:4], new[:4]) * old[4] * new[4]
+        for old in existing_obstacles
+        for new in incoming_obstacles
+    )
+    if collision_pressure > 5.0:
+        return True
 
     def occupied_ratio(operations: list[dict[str, Any]]) -> float:
         columns, rows = 24, 14
@@ -201,15 +222,7 @@ def board_should_turn_page(existing: list[dict[str, Any]], incoming: list[dict[s
         usable_cells = columns * (rows - 2)
         return len(occupied) / usable_cells
 
-    projected = [*visible, *[operation for operation in incoming if operation.get("op") != "clear"]]
-    current_load = occupied_ratio(visible)
-    projected_load = occupied_ratio(projected)
-    return (
-        len(visible) >= 20
-        or current_load >= 0.58
-        or (len(visible) >= 13 and projected_load >= 0.68)
-        or (len(projected) >= 23 and projected_load >= 0.52)
-    )
+    return occupied_ratio([*visible, *fitted]) >= 0.72
 
 
 def _cap_arrow(operation: dict[str, Any], max_length: float = 30) -> None:
