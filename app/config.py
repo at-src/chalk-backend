@@ -8,3 +8,4 @@ load_dotenv(PROJECT_ROOT / ".env")
 API_PREFIX = "/api/v1"
 DATABASE_URL = os.getenv("CHALK_DATABASE_URL", f"sqlite:///{PROJECT_ROOT / 'data' / 'chalk.db'}")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+CHALK_PLANNER_MODEL = os.getenv("CHALK_PLANNER_MODEL", "gpt-5-mini")

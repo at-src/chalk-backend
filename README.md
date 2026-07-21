@@ -24,3 +24,16 @@ Up to six image attachments per learner turn are accepted as JPEG, PNG, WebP, or
 `POST /api/v1/lessons/{lesson_id}/attachments`. They are stored under
 `data/uploads/` (ignored by Git), indexed as lesson artifacts, and linked to
 the next text or voice input for the future multimodal lesson engine.
+
+## Lesson engine
+
+`POST /api/v1/lessons/{lesson_id}/turns/stream` starts a server-sent event
+stream for a saved learner input. It keeps planning, visual compilation,
+narration, and persistence separate:
+
+- A structured planner chooses an adaptive teaching density and validated board operations.
+- The client receives only complete `board.op` events, never partial JSON.
+- Narration text streams per teaching beat while the corresponding operations animate.
+- Plans, generated notes, narration, and the board-state ledger are saved as artifacts.
+
+Set `CHALK_PLANNER_MODEL` in `.env` to change the model without code changes.

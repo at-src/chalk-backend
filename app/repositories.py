@@ -11,8 +11,21 @@ class LessonRepository:
         item = Lesson(**data.model_dump()); self.session.add(item); self.session.commit(); self.session.refresh(item); return item
     def list(self): return list(self.session.scalars(select(Lesson).order_by(Lesson.created_at.desc())))
     def get(self, lesson_id: UUID): return self.session.get(Lesson, lesson_id)
+    def get_notebook_entry(self, lesson_id: UUID, entry_id: UUID):
+        return self.session.scalar(select(NotebookEntry).where(NotebookEntry.id == entry_id, NotebookEntry.lesson_id == lesson_id))
     def get_artifact(self, lesson_id: UUID, artifact_id: UUID):
         return self.session.scalar(select(LLMArtifact).where(LLMArtifact.id == artifact_id, LLMArtifact.lesson_id == lesson_id))
+    def latest_artifact_payload(self, lesson_id: UUID, artifact_type: str):
+        item = self.session.scalar(select(LLMArtifact).where(LLMArtifact.lesson_id == lesson_id, LLMArtifact.artifact_type == artifact_type).order_by(LLMArtifact.created_at.desc()))
+        return json.loads(item.payload) if item else None
+    def get_input_attachments(self, lesson_id: UUID, entry_id: UUID):
+        links = self.session.scalars(select(LLMArtifact).where(LLMArtifact.lesson_id == lesson_id, LLMArtifact.artifact_type == "input_attachments")).all()
+        attachment_ids = []
+        for link in links:
+            payload = json.loads(link.payload)
+            if payload.get("notebook_entry_id") == str(entry_id): attachment_ids.extend(payload.get("attachment_ids", []))
+        attachments = [self.get_artifact(lesson_id, UUID(item_id)) for item_id in attachment_ids]
+        return [json.loads(item.payload) for item in attachments if item and item.artifact_type == "image_attachment"]
     def add_notebook_entry(self, lesson_id: UUID, data: NotebookEntryCreate):
         item = NotebookEntry(lesson_id=lesson_id, **data.model_dump()); self.session.add(item); self.session.commit(); self.session.refresh(item); return item
     def add_learner_input(self, lesson_id: UUID, data: LearnerInputCreate):

@@ -6,6 +6,7 @@ import httpx
 from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from app.config import API_PREFIX, OPENAI_API_KEY, UPLOADS_DIRECTORY
 from app.database import Base, engine, get_session
@@ -13,6 +14,8 @@ from app.models import LLMArtifact
 from app.repositories import LessonRepository
 from app.schemas import ArtifactCreate, AttachmentRead, LearnerInputCreate, LearnerInputRead, LessonCreate, LessonRead, NotebookEntryCreate
 from app.services import LessonService
+from app.lesson_contracts import LessonTurnRequest
+from app.lesson_engine import LessonTurnOrchestrator
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -28,6 +31,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 def repository(session: Session = Depends(get_session)): return LessonRepository(session)
+
+def sse(event: str, payload: dict): return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
 
 IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -118,6 +123,19 @@ def persist_input(lesson_id: UUID, data: LearnerInputCreate, repo: LessonReposit
             raise HTTPException(422, "Each attachment must belong to this lesson.")
     item = repo.add_learner_input(lesson_id, data)
     return {"id": item.id, "lesson_id": lesson_id, "text": item.content, "source": data.source, "created_at": item.created_at}
+@app.post(f"{API_PREFIX}/lessons/{{lesson_id}}/turns/stream")
+async def stream_lesson_turn(lesson_id: UUID, data: LessonTurnRequest, repo: LessonRepository = Depends(repository)):
+    LessonService(repo).lesson_or_404(lesson_id)
+    orchestrator = LessonTurnOrchestrator(repo)
+    async def event_stream():
+        try:
+            async for event, payload in orchestrator.stream(lesson_id, data):
+                yield sse(event, payload)
+        except HTTPException as error:
+            yield sse("turn.failed", {"message": str(error.detail)})
+        except Exception:
+            yield sse("turn.failed", {"message": "The lesson stream stopped unexpectedly."})
+    return StreamingResponse(event_stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 @app.post(f"{API_PREFIX}/lessons/{{lesson_id}}/artifacts", status_code=201)
 def artifact(lesson_id: UUID, data: ArtifactCreate, repo: LessonRepository = Depends(repository)):
     LessonService(repo).lesson_or_404(lesson_id); item = repo.add_artifact(lesson_id, data); return {"id": item.id, "payload": json.loads(item.payload)}
