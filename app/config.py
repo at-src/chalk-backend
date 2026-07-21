@@ -14,7 +14,7 @@ ALLOWED_ORIGINS = [origin.strip() for origin in os.getenv(
 ).split(",") if origin.strip()]
 DEMO_ACCESS_CODE = os.getenv("CHALK_DEMO_ACCESS_CODE")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-CHALK_PLANNER_MODEL = os.getenv("CHALK_PLANNER_MODEL", "gpt-5.6-sol")
+CHALK_PLANNER_MODEL = os.getenv("CHALK_PLANNER_MODEL", "gpt-5.6-terra")
 CHALK_REASONING_EFFORT = os.getenv("CHALK_REASONING_EFFORT", "medium")
 CHALK_REALTIME_MODEL = os.getenv("CHALK_REALTIME_MODEL", "gpt-realtime-2.1-mini")
 CHALK_TTS_MODEL = os.getenv("CHALK_TTS_MODEL", "gpt-4o-mini-tts")
