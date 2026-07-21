@@ -11,6 +11,7 @@ from uuid import uuid4
 import httpx
 from fastapi import HTTPException
 from app.config import AUDIO_DIRECTORY, CHALK_PLANNER_MODEL, CHALK_TTS_MODEL, CHALK_TTS_VOICE, OPENAI_API_KEY, UPLOADS_DIRECTORY
+from app.board_layout import sanitize_operations
 from app.lesson_contracts import LessonBeat, LessonPlan, LessonTurnRequest
 from app.lesson_prompts import PLANNER_INSTRUCTIONS
 from app.repositories import LessonRepository
@@ -193,7 +194,7 @@ class LessonTurnOrchestrator:
             audio = await pending.audio_task
         except httpx.HTTPError as error:
             return ("turn.failed", {"message": f"Voice generation failed: {error}"}), board_version
-        serialized_ops = [operation.model_dump(mode="json") for operation in pending.beat.board_ops]
+        serialized_ops = sanitize_operations([operation.model_dump(mode="json") for operation in pending.beat.board_ops])
         for operation in serialized_ops:
             if operation["op"] == "clear":
                 board_ops.clear()
