@@ -1,15 +1,17 @@
 import json
 from contextlib import asynccontextmanager
-from uuid import UUID
+from pathlib import Path
+from uuid import UUID, uuid4
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from app.config import API_PREFIX, OPENAI_API_KEY
+from app.config import API_PREFIX, OPENAI_API_KEY, UPLOADS_DIRECTORY
 from app.database import Base, engine, get_session
 from app.models import LLMArtifact
 from app.repositories import LessonRepository
-from app.schemas import ArtifactCreate, LearnerInputCreate, LearnerInputRead, LessonCreate, LessonRead, NotebookEntryCreate
+from app.schemas import ArtifactCreate, AttachmentRead, LearnerInputCreate, LearnerInputRead, LessonCreate, LessonRead, NotebookEntryCreate
 from app.services import LessonService
 
 @asynccontextmanager
@@ -26,6 +28,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 def repository(session: Session = Depends(get_session)): return LessonRepository(session)
+
+IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif"}
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 @app.post(f"{API_PREFIX}/realtime/offer", response_class=Response)
 async def create_realtime_offer(payload: dict):
@@ -75,12 +80,42 @@ def health(): return {"status": "ok"}
 def create_lesson(data: LessonCreate, repo: LessonRepository = Depends(repository)): return repo.create(data)
 @app.get(f"{API_PREFIX}/lessons", response_model=list[LessonRead])
 def list_lessons(repo: LessonRepository = Depends(repository)): return repo.list()
+@app.post(f"{API_PREFIX}/lessons/{{lesson_id}}/attachments", response_model=AttachmentRead, status_code=201)
+async def upload_attachment(lesson_id: UUID, image: UploadFile = File(...), repo: LessonRepository = Depends(repository)):
+    LessonService(repo).lesson_or_404(lesson_id)
+    if image.content_type not in IMAGE_TYPES:
+        raise HTTPException(415, "Only JPEG, PNG, WebP, and GIF images are supported.")
+    content = await image.read(MAX_IMAGE_BYTES + 1)
+    if len(content) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "Image files must be 10 MB or smaller.")
+    if not content:
+        raise HTTPException(422, "The image file is empty.")
+    UPLOADS_DIRECTORY.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{uuid4().hex}{IMAGE_TYPES[image.content_type]}"
+    (UPLOADS_DIRECTORY / stored_name).write_bytes(content)
+    display_name = Path(image.filename or "image").name
+    item = repo.add_artifact(lesson_id, ArtifactCreate(artifact_type="image_attachment", payload={"stored_name": stored_name, "name": display_name, "media_type": image.content_type, "size_bytes": len(content)}))
+    return {"id": item.id, "name": display_name, "media_type": image.content_type, "size_bytes": len(content)}
+@app.get(f"{API_PREFIX}/lessons/{{lesson_id}}/attachments/{{attachment_id}}")
+def get_attachment(lesson_id: UUID, attachment_id: UUID, repo: LessonRepository = Depends(repository)):
+    item = repo.get_artifact(lesson_id, attachment_id)
+    if not item or item.artifact_type != "image_attachment":
+        raise HTTPException(404, "Attachment not found.")
+    payload = json.loads(item.payload)
+    path = UPLOADS_DIRECTORY / payload["stored_name"]
+    if not path.is_file():
+        raise HTTPException(404, "Attachment file not found.")
+    return FileResponse(path, media_type=payload["media_type"], filename=payload["name"])
 @app.post(f"{API_PREFIX}/lessons/{{lesson_id}}/notebook-entries", status_code=201)
 def notebook(lesson_id: UUID, data: NotebookEntryCreate, repo: LessonRepository = Depends(repository)):
     LessonService(repo).lesson_or_404(lesson_id); return repo.add_notebook_entry(lesson_id, data)
 @app.post(f"{API_PREFIX}/lessons/{{lesson_id}}/inputs", response_model=LearnerInputRead, status_code=201)
 def persist_input(lesson_id: UUID, data: LearnerInputCreate, repo: LessonRepository = Depends(repository)):
     LessonService(repo).lesson_or_404(lesson_id)
+    for attachment_id in data.attachment_ids:
+        attachment = repo.get_artifact(lesson_id, attachment_id)
+        if not attachment or attachment.artifact_type != "image_attachment":
+            raise HTTPException(422, "Each attachment must belong to this lesson.")
     item = repo.add_learner_input(lesson_id, data)
     return {"id": item.id, "lesson_id": lesson_id, "text": item.content, "source": data.source, "created_at": item.created_at}
 @app.post(f"{API_PREFIX}/lessons/{{lesson_id}}/artifacts", status_code=201)

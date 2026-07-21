@@ -18,6 +18,7 @@ class LearnerInputCreate(BaseModel):
     text: str = Field(min_length=1, max_length=12_000)
     source: str = Field(pattern="^(text|voice)$")
     transcript_id: str | None = Field(default=None, max_length=255)
+    attachment_ids: list[UUID] = Field(default_factory=list, max_length=4)
 
 class LearnerInputRead(BaseModel):
     id: UUID
@@ -25,6 +26,12 @@ class LearnerInputRead(BaseModel):
     text: str
     source: str
     created_at: datetime
+
+class AttachmentRead(BaseModel):
+    id: UUID
+    name: str
+    media_type: str
+    size_bytes: int
 
 class ArtifactCreate(BaseModel):
     artifact_type: str

@@ -11,6 +11,8 @@ class LessonRepository:
         item = Lesson(**data.model_dump()); self.session.add(item); self.session.commit(); self.session.refresh(item); return item
     def list(self): return list(self.session.scalars(select(Lesson).order_by(Lesson.created_at.desc())))
     def get(self, lesson_id: UUID): return self.session.get(Lesson, lesson_id)
+    def get_artifact(self, lesson_id: UUID, artifact_id: UUID):
+        return self.session.scalar(select(LLMArtifact).where(LLMArtifact.id == artifact_id, LLMArtifact.lesson_id == lesson_id))
     def add_notebook_entry(self, lesson_id: UUID, data: NotebookEntryCreate):
         item = NotebookEntry(lesson_id=lesson_id, **data.model_dump()); self.session.add(item); self.session.commit(); self.session.refresh(item); return item
     def add_learner_input(self, lesson_id: UUID, data: LearnerInputCreate):
@@ -19,6 +21,8 @@ class LessonRepository:
         self.session.flush()
         if data.source == "voice":
             self.session.add(LLMArtifact(lesson_id=lesson_id, artifact_type="voice_transcript", model="gpt-4o-transcribe", payload=json.dumps({"notebook_entry_id": str(item.id), "transcript_id": data.transcript_id, "text": data.text})))
+        if data.attachment_ids:
+            self.session.add(LLMArtifact(lesson_id=lesson_id, artifact_type="input_attachments", payload=json.dumps({"notebook_entry_id": str(item.id), "attachment_ids": [str(item_id) for item_id in data.attachment_ids]})))
         self.session.commit(); self.session.refresh(item); return item
     def add_artifact(self, lesson_id: UUID, data: ArtifactCreate):
         item = LLMArtifact(lesson_id=lesson_id, artifact_type=data.artifact_type, model=data.model, payload=json.dumps(data.payload)); self.session.add(item); self.session.commit(); self.session.refresh(item); return item

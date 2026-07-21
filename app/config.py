@@ -3,6 +3,7 @@ import os
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+UPLOADS_DIRECTORY = PROJECT_ROOT / "data" / "uploads"
 load_dotenv(PROJECT_ROOT / ".env")
 API_PREFIX = "/api/v1"
 DATABASE_URL = os.getenv("CHALK_DATABASE_URL", f"sqlite:///{PROJECT_ROOT / 'data' / 'chalk.db'}")

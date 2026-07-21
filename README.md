@@ -19,3 +19,8 @@ The backend exchanges that offer with OpenAI Realtime, while the browser streams
 audio directly to the established WebRTC connection. OpenAI server VAD creates
 natural speech turns and the completed transcript is saved through
 `POST /api/v1/lessons/{lesson_id}/inputs`.
+
+Image attachments are accepted as JPEG, PNG, WebP, or GIF files up to 10 MB at
+`POST /api/v1/lessons/{lesson_id}/attachments`. They are stored under
+`data/uploads/` (ignored by Git), indexed as lesson artifacts, and linked to
+the next text or voice input for the future multimodal lesson engine.
