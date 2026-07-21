@@ -95,12 +95,15 @@ async def create_realtime_offer(payload: dict):
             response = await client.post(
                 "https://api.openai.com/v1/realtime/calls",
                 headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
-                data={"session": json.dumps(session)},
-                files={"sdp": ("offer.sdp", offer, "application/sdp")},
+                files={
+                    "sdp": (None, offer, "application/sdp"),
+                    "session": (None, json.dumps(session), "application/json"),
+                },
             )
         response.raise_for_status()
     except httpx.HTTPStatusError as error:
-        raise HTTPException(502, f"OpenAI rejected the Realtime session ({error.response.status_code}).") from error
+        detail = error.response.text[:500]
+        raise HTTPException(502, f"OpenAI rejected the Realtime session ({error.response.status_code}): {detail}") from error
     except httpx.HTTPError as error:
         raise HTTPException(502, "Could not connect to OpenAI Realtime.") from error
     return Response(content=response.text, media_type="application/sdp")
