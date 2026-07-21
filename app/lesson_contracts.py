@@ -1,19 +1,23 @@
-from typing import Annotated, Literal, Union
+from typing import Literal
 from uuid import UUID
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
-class Point(BaseModel):
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Point(StrictModel):
     x: float = Field(ge=0, le=100)
     y: float = Field(ge=0, le=75)
 
 
-class ClearOperation(BaseModel):
+class ClearOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     op: Literal["clear"]
 
 
-class TextOperation(BaseModel):
+class TextOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     op: Literal["text"]
     text: str = Field(min_length=1, max_length=180)
@@ -22,7 +26,7 @@ class TextOperation(BaseModel):
     color: Literal["ink", "blue", "red", "green", "orange", "purple", "gray"]
 
 
-class LineOperation(BaseModel):
+class LineOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     op: Literal["line", "arrow"]
     start: Point
@@ -32,7 +36,7 @@ class LineOperation(BaseModel):
     dashed: bool
 
 
-class ShapeOperation(BaseModel):
+class ShapeOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     op: Literal["box", "ellipse"]
     at: Point
@@ -42,7 +46,7 @@ class ShapeOperation(BaseModel):
     color: Literal["ink", "blue", "red", "green", "orange", "purple", "gray"]
 
 
-class DotOperation(BaseModel):
+class DotOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     op: Literal["dot"]
     at: Point
@@ -50,7 +54,7 @@ class DotOperation(BaseModel):
     color: Literal["ink", "blue", "red", "green", "orange", "purple", "gray"]
 
 
-class HighlightOperation(BaseModel):
+class HighlightOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     op: Literal["highlight"]
     at: Point
@@ -58,13 +62,22 @@ class HighlightOperation(BaseModel):
     color: Literal["blue", "red", "green", "orange", "purple"]
 
 
-BoardOperation = Annotated[
-    Union[ClearOperation, TextOperation, LineOperation, ShapeOperation, DotOperation, HighlightOperation],
-    Field(discriminator="op"),
-]
+class BoardOperation(StrictModel):
+    id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
+    op: Literal["clear", "text", "line", "arrow", "box", "ellipse", "dot", "highlight"]
+    text: str | None
+    at: Point | None
+    size: Literal["s", "m", "l"] | None
+    color: Literal["ink", "blue", "red", "green", "orange", "purple", "gray"] | None
+    start: Point | None
+    end: Point | None
+    label: str | None
+    dashed: bool | None
+    width: float | None
+    height: float | None
 
 
-class LessonBeat(BaseModel):
+class LessonBeat(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     goal: str = Field(min_length=1, max_length=220)
     narration: str = Field(min_length=1, max_length=900)
@@ -72,7 +85,7 @@ class LessonBeat(BaseModel):
     board_ops: list[BoardOperation] = Field(min_length=1, max_length=6)
 
 
-class LessonPlan(BaseModel):
+class LessonPlan(StrictModel):
     title: str = Field(min_length=1, max_length=100)
     lesson_kicker: str = Field(min_length=1, max_length=50)
     board_intro: str = Field(min_length=1, max_length=220)
@@ -80,6 +93,6 @@ class LessonPlan(BaseModel):
     beats: list[LessonBeat] = Field(min_length=1, max_length=4)
 
 
-class LessonTurnRequest(BaseModel):
+class LessonTurnRequest(StrictModel):
     input_id: UUID
     density_preference: Literal["adaptive", "concise", "balanced", "detailed"] = "adaptive"

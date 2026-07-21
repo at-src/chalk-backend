@@ -99,6 +99,9 @@ class OpenAIResponsesClient:
         }
         async with httpx.AsyncClient(timeout=None) as client:
             async with client.stream("POST", "https://api.openai.com/v1/responses", headers=self.headers, json=payload) as response:
+                if response.is_error:
+                    detail = (await response.aread()).decode("utf-8", errors="replace")
+                    raise HTTPException(502, f"OpenAI Responses request failed ({response.status_code}): {detail[:800]}")
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     if not line.startswith("data: "):
