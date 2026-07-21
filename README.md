@@ -37,3 +37,6 @@ narration, and persistence separate:
 - Plans, generated notes, narration, and the board-state ledger are saved as artifacts.
 
 Set `CHALK_PLANNER_MODEL` in `.env` to change the model without code changes.
+Each completed step is also synthesized with `gpt-4o-mini-tts` and exposed as a
+saved audio artifact. Set `CHALK_TTS_MODEL` or `CHALK_TTS_VOICE` in `.env` to
+change that layer without changing the lesson contract.

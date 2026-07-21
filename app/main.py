@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
-from app.config import API_PREFIX, OPENAI_API_KEY, UPLOADS_DIRECTORY
+from app.config import API_PREFIX, AUDIO_DIRECTORY, OPENAI_API_KEY, UPLOADS_DIRECTORY
 from app.database import Base, engine, get_session
 from app.models import LLMArtifact
 from app.repositories import LessonRepository
@@ -111,6 +111,16 @@ def get_attachment(lesson_id: UUID, attachment_id: UUID, repo: LessonRepository 
     if not path.is_file():
         raise HTTPException(404, "Attachment file not found.")
     return FileResponse(path, media_type=payload["media_type"], filename=payload["name"])
+@app.get(f"{API_PREFIX}/lessons/{{lesson_id}}/audio/{{clip_id}}")
+def get_speech_clip(lesson_id: UUID, clip_id: UUID, repo: LessonRepository = Depends(repository)):
+    item = repo.get_artifact(lesson_id, clip_id)
+    if not item or item.artifact_type != "speech_clip":
+        raise HTTPException(404, "Speech clip not found.")
+    payload = json.loads(item.payload)
+    path = AUDIO_DIRECTORY / payload["stored_name"]
+    if not path.is_file():
+        raise HTTPException(404, "Speech clip file not found.")
+    return FileResponse(path, media_type=payload["media_type"], filename="chalk-narration.mp3")
 @app.post(f"{API_PREFIX}/lessons/{{lesson_id}}/notebook-entries", status_code=201)
 def notebook(lesson_id: UUID, data: NotebookEntryCreate, repo: LessonRepository = Depends(repository)):
     LessonService(repo).lesson_or_404(lesson_id); return repo.add_notebook_entry(lesson_id, data)

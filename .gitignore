@@ -1,6 +1,7 @@
 .venv/
 data/*.db
 data/uploads/
+data/audio/
 __pycache__/
 *.egg-info/
 *.pyc

@@ -67,7 +67,7 @@ BoardOperation = Annotated[
 class LessonBeat(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     goal: str = Field(min_length=1, max_length=220)
-    narration_brief: str = Field(min_length=1, max_length=600)
+    narration: str = Field(min_length=1, max_length=900)
     notebook_note: str = Field(min_length=1, max_length=300)
     board_ops: list[BoardOperation] = Field(min_length=1, max_length=6)
 

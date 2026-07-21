@@ -4,8 +4,11 @@ from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 UPLOADS_DIRECTORY = PROJECT_ROOT / "data" / "uploads"
+AUDIO_DIRECTORY = PROJECT_ROOT / "data" / "audio"
 load_dotenv(PROJECT_ROOT / ".env")
 API_PREFIX = "/api/v1"
 DATABASE_URL = os.getenv("CHALK_DATABASE_URL", f"sqlite:///{PROJECT_ROOT / 'data' / 'chalk.db'}")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 CHALK_PLANNER_MODEL = os.getenv("CHALK_PLANNER_MODEL", "gpt-5-mini")
+CHALK_TTS_MODEL = os.getenv("CHALK_TTS_MODEL", "gpt-4o-mini-tts")
+CHALK_TTS_VOICE = os.getenv("CHALK_TTS_VOICE", "marin")
