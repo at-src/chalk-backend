@@ -2,6 +2,7 @@ import json
 from contextlib import asynccontextmanager
 from uuid import UUID
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from app.config import API_PREFIX
 from app.database import Base, engine, get_session
@@ -16,6 +17,13 @@ async def lifespan(_: FastAPI):
     yield
 
 app = FastAPI(title="Chalk API", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 def repository(session: Session = Depends(get_session)): return LessonRepository(session)
 
 @app.get("/health")
