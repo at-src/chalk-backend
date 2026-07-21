@@ -203,6 +203,7 @@ class LessonTurnOrchestrator:
             board_version += 1
         clip = self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="speech_clip", model=CHALK_TTS_MODEL, payload=audio))
         self.repository.add_notebook_entry(lesson_id, NotebookEntryCreate(entry_type="generated_note", content=pending.beat.notebook_note))
+        self.repository.add_notebook_entry(lesson_id, NotebookEntryCreate(entry_type="lesson_transcript", content=pending.beat.narration))
         self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="lesson_beat", model=CHALK_PLANNER_MODEL, payload={"beat": pending.beat.model_dump(mode="json"), "audio_clip_id": str(clip.id)}))
         return ("step.ready", {"beat_id": pending.beat.id, "goal": pending.beat.goal, "narration": pending.beat.narration, "notebook_note": pending.beat.notebook_note, "operations": serialized_ops, "audio_url": f"/api/v1/lessons/{lesson_id}/audio/{clip.id}"}), board_version
 
