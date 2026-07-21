@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
-from app.config import API_PREFIX, AUDIO_DIRECTORY, OPENAI_API_KEY, UPLOADS_DIRECTORY
+from app.config import API_PREFIX, AUDIO_DIRECTORY, CHALK_REALTIME_MODEL, OPENAI_API_KEY, UPLOADS_DIRECTORY
 from app.database import Base, engine, get_session
 from app.models import LLMArtifact
 from app.repositories import LessonRepository
@@ -47,7 +47,7 @@ async def create_realtime_offer(payload: dict):
 
     session = {
         "type": "realtime",
-        "model": "gpt-realtime",
+        "model": CHALK_REALTIME_MODEL,
         "output_modalities": ["text"],
         "audio": {
             "input": {
