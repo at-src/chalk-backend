@@ -1,10 +1,4 @@
-"""Collision-aware layout for model-generated board operations.
-
-The model describes *meaning* with coarse coordinates.  This module owns the
-visual pass: it keeps marks on the board, gives shapes space, and moves labels
-to readable locations.  Keeping it here makes the lesson contract small while
-preventing the renderer from becoming a second layout engine.
-"""
+"""Collision-aware layout for cumulative model-generated board operations."""
 
 from __future__ import annotations
 
@@ -59,7 +53,43 @@ def _shape_box(operation: dict[str, Any]) -> Bounds | None:
         return point["x"], point["y"], point["x"] + float(operation.get("width") or 12), point["y"] + float(operation.get("height") or 8)
     if operation.get("op") == "dot" and point:
         return point["x"] - 2.2, point["y"] - 2.2, point["x"] + 2.2, point["y"] + 2.2
+    if operation.get("op") == "axes" and point:
+        return point["x"], point["y"], point["x"] + float(operation["width"]), point["y"] + float(operation["height"])
+    if operation.get("op") == "notes" and point:
+        width = min(29, max(18, max([len(str(operation.get("title") or "")), *[len(str(line)) for line in operation.get("lines") or []]]) * 1.2))
+        height = 5 + len(operation.get("lines") or []) * 4
+        operation["width"] = width
+        operation["height"] = height
+        return point["x"], point["y"], point["x"] + width, point["y"] + height
+    if operation.get("op") == "polygon" and operation.get("points"):
+        xs = [point["x"] for point in operation["points"]]
+        ys = [point["y"] for point in operation["points"]]
+        return min(xs), min(ys), max(xs), max(ys)
     return None
+
+
+def _register_operation(operation: dict[str, Any], placed: list[tuple[float, float, float, float, float]], solids: list[Bounds]) -> None:
+    box = _shape_box(operation)
+    if box:
+        region_like = operation.get("op") in {"box", "ellipse"} and (box[2] - box[0] > 32 or box[3] - box[1] > 18)
+        if not region_like:
+            placed.append((*box, 1.0))
+        if not region_like and operation.get("op") in {"box", "ellipse", "axes", "notes", "polygon"}:
+            solids.append(box)
+    text_box = _text_box(operation)
+    if text_box:
+        placed.append((*text_box, 1.0))
+    if operation.get("op") in {"line", "arrow"} and operation.get("start") and operation.get("end"):
+        for point in _samples(operation["start"], operation["end"]):
+            placed.append((point["x"] - 1.5, point["y"] - 1.5, point["x"] + 1.5, point["y"] + 1.5, 0.15))
+    if operation.get("op") == "curve":
+        for point in operation.get("points") or []:
+            placed.append((point["x"] - 1.5, point["y"] - 1.5, point["x"] + 1.5, point["y"] + 1.5, 0.15))
+    label = str(operation.get("label") or "")[:32]
+    label_at = operation.get("label_at")
+    if label and label_at:
+        width = min(30, max(8, len(label) * 1.45))
+        placed.append((label_at["x"] - width / 2, label_at["y"] - 2.8, label_at["x"] + width / 2, label_at["y"] + 2.8, 1.0))
 
 
 def _fit_text_point(point: dict[str, float], operation: dict[str, Any]) -> dict[str, float]:
@@ -135,6 +165,9 @@ def _place_label(operation: dict[str, Any], placed: list[tuple[float, float, flo
         if not start or not end:
             return
         origin = {"x": (start["x"] + end["x"]) / 2, "y": (start["y"] + end["y"]) / 2}
+    elif operation.get("op") == "curve" and operation.get("points"):
+        points = operation["points"]
+        origin = points[len(points) // 2]
     else:
         point = operation.get("at")
         if not point:
@@ -143,7 +176,7 @@ def _place_label(operation: dict[str, Any], placed: list[tuple[float, float, flo
     width = min(30, max(8, len(label) * 1.45))
 
     def label_box(point: dict[str, float]) -> Bounds:
-        fitted = {"x": _clamp(point["x"], 2 + width / 2, 98 - width / 2), "y": _clamp(point["y"], 4, 71)}
+        fitted = {"x": _clamp(point["x"], 2 + width / 2, 98 - width / 2), "y": _clamp(point["y"], 17, 70)}
         return fitted["x"] - width / 2, fitted["y"] - 2.4, fitted["x"] + width / 2, fitted["y"] + 2.4
 
     point, box, score = _free_spot(label_box, origin, placed, LABEL_CANDIDATES)
@@ -152,40 +185,49 @@ def _place_label(operation: dict[str, Any], placed: list[tuple[float, float, flo
     if score > 3.5:
         operation["label"] = None
         return
-    operation["label_at"] = {"x": _clamp(point["x"], 2 + width / 2, 98 - width / 2), "y": _clamp(point["y"], 4, 71)}
+    operation["label_at"] = {"x": _clamp(point["x"], 2 + width / 2, 98 - width / 2), "y": _clamp(point["y"], 17, 70)}
     placed.append((box[0], box[1], box[2], box[3], 1.0))
 
 
-def sanitize_operations(operations: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Port the legacy two-pass layout: solids, strokes, then readable text."""
+def sanitize_operations(operations: list[dict[str, Any]], existing_operations: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Normalize one beat while respecting everything already on the board."""
     normalized: list[dict[str, Any]] = []
     for raw in operations:
         operation = dict(raw)
-        operation["at"] = _point(operation.get("at"))
+        operation["at"] = _point(operation.get("at"), lower_y=16)
         operation["start"] = _point(operation.get("start"), lower_y=16)
         operation["end"] = _point(operation.get("end"), lower_y=16)
+        operation["around"] = _point(operation.get("around"), lower_y=16)
+        operation["target"] = _point(operation.get("target"), lower_y=16)
+        operation["points"] = [_point(point, lower_y=16) for point in operation.get("points") or []]
         if operation.get("op") == "text":
             operation["text"] = str(operation.get("text") or "")[:110]
             if len(operation["text"]) > 32 and operation.get("size") == "l":
                 operation["size"] = "m"
-        if operation.get("op") in {"box", "ellipse"} and operation["at"]:
+        if operation.get("op") in {"box", "ellipse", "axes"} and operation["at"]:
             operation["width"] = _clamp(operation.get("width") or 12, 8, 96 - operation["at"]["x"])
             operation["height"] = _clamp(operation.get("height") or 8, 6, 72 - operation["at"]["y"])
         normalized.append(operation)
 
     placed: list[tuple[float, float, float, float, float]] = []
     solids: list[Bounds] = []
-    output: list[dict[str, Any]] = []
+    for operation in existing_operations or []:
+        _register_operation(operation, placed, solids)
 
     # Pass 1: shapes claim space.  If the requested spot is busy, use the
-    # closest free candidate or a whole-board scan, exactly like the old board.
+    # closest free candidate or a whole-board scan.
     for operation in normalized:
-        if operation.get("op") not in {"box", "ellipse", "dot"}:
+        if operation.get("op") not in {"box", "ellipse", "dot", "axes", "notes", "polygon"}:
             continue
         box = _shape_box(operation)
         if not box:
             continue
-        if operation["op"] in {"box", "ellipse"}:
+        region_like = operation.get("op") in {"box", "ellipse"} and (box[2] - box[0] > 32 or box[3] - box[1] > 18)
+        if region_like:
+            width, height = box[2] - box[0], box[3] - box[1]
+            operation["at"] = {"x": _clamp(operation["at"]["x"], 3, 97 - width), "y": _clamp(operation["at"]["y"], 16, 72 - height)}
+            continue
+        if operation["op"] in {"box", "ellipse", "axes", "notes"}:
             start = _copy_point(operation["at"])
             width, height = box[2] - box[0], box[3] - box[1]
 
@@ -215,6 +257,10 @@ def sanitize_operations(operations: list[dict[str, Any]]) -> list[dict[str, Any]
             _cap_arrow(operation)
         for point in _samples(operation["start"], operation["end"]):
             placed.append((point["x"] - 2.1, point["y"] - 2.1, point["x"] + 2.1, point["y"] + 2.1, 0.22))
+    for operation in normalized:
+        if operation.get("op") == "curve":
+            for point in operation.get("points") or []:
+                placed.append((point["x"] - 2.1, point["y"] - 2.1, point["x"] + 2.1, point["y"] + 2.1, 0.22))
 
     # Pass 3: text and labels get the strongest collision protection.  A label
     # that cannot be made readable is omitted instead of being painted atop a
@@ -239,7 +285,24 @@ def sanitize_operations(operations: list[dict[str, Any]]) -> list[dict[str, Any]
         placed.append((box[0] - 1.5, box[1] - 1.5, box[2] + 1.5, box[3] + 1.5, 1.0))
 
     for operation in normalized:
-        if operation.get("op") in {"line", "arrow", "dot"} and not operation.get("_drop"):
+        if operation.get("op") in {"line", "arrow", "dot", "curve"} and not operation.get("_drop"):
             _place_label(operation, placed)
+
+    for operation in normalized:
+        if operation.get("op") != "callout" or not operation.get("target"):
+            continue
+        label = str(operation.get("label") or "")[:44]
+        width = min(34, max(10, len(label) * 1.35))
+        origin = operation["target"]
+
+        def callout_box(point: dict[str, float]) -> Bounds:
+            fitted = {"x": _clamp(point["x"], 3, 97 - width), "y": _clamp(point["y"], 18, 69)}
+            return fitted["x"], fitted["y"] - 3, fitted["x"] + width, fitted["y"] + 2
+
+        point, box, score = _free_spot(callout_box, origin, placed, LABEL_CANDIDATES)
+        if score > 1.5:
+            point, box, score = _scan_board(callout_box, origin, placed)
+        operation["target"] = {"x": _clamp(point["x"], 3, 97 - width), "y": _clamp(point["y"], 18, 69)}
+        placed.append((*box, 1.0))
 
     return [operation for operation in normalized if not operation.get("_drop")]

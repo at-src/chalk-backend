@@ -1,6 +1,11 @@
 from typing import Literal
 from uuid import UUID
+
 from pydantic import BaseModel, ConfigDict, Field
+
+
+Color = Literal["ink", "blue", "red", "green", "orange", "purple", "gray"]
+TextSize = Literal["s", "m", "l"]
 
 
 class StrictModel(BaseModel):
@@ -20,10 +25,11 @@ class ClearOperation(StrictModel):
 class TextOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     op: Literal["text"]
-    text: str = Field(min_length=1, max_length=180)
+    text: str = Field(min_length=1, max_length=90)
     at: Point
-    size: Literal["s", "m", "l"]
-    color: Literal["ink", "blue", "red", "green", "orange", "purple", "gray"]
+    size: TextSize
+    color: Color
+    align: Literal["left", "center"]
 
 
 class LineOperation(StrictModel):
@@ -31,8 +37,8 @@ class LineOperation(StrictModel):
     op: Literal["line", "arrow"]
     start: Point
     end: Point
-    label: str | None = Field(max_length=80)
-    color: Literal["ink", "blue", "red", "green", "orange", "purple", "gray"]
+    label: str | None = Field(max_length=32)
+    color: Color
     dashed: bool
 
 
@@ -40,59 +46,119 @@ class ShapeOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     op: Literal["box", "ellipse"]
     at: Point
-    width: float = Field(gt=1, le=70)
-    height: float = Field(gt=1, le=50)
-    label: str | None = Field(max_length=80)
-    color: Literal["ink", "blue", "red", "green", "orange", "purple", "gray"]
+    width: float = Field(ge=5, le=36)
+    height: float = Field(ge=4, le=22)
+    label: str | None = Field(max_length=32)
+    color: Color
 
 
 class DotOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     op: Literal["dot"]
     at: Point
-    label: str | None = Field(max_length=80)
-    color: Literal["ink", "blue", "red", "green", "orange", "purple", "gray"]
+    label: str | None = Field(max_length=32)
+    color: Color
 
 
-class HighlightOperation(StrictModel):
+class EmphasisOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
-    op: Literal["highlight"]
+    op: Literal["highlight", "underline"]
     at: Point
-    width: float = Field(gt=1, le=70)
-    color: Literal["blue", "red", "green", "orange", "purple"]
+    width: float = Field(ge=3, le=50)
+    color: Color
 
 
-class BoardOperation(StrictModel):
+class CurveOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
-    op: Literal["clear", "text", "line", "arrow", "box", "ellipse", "dot", "highlight"]
-    text: str | None
-    at: Point | None
-    size: Literal["s", "m", "l"] | None
-    color: Literal["ink", "blue", "red", "green", "orange", "purple", "gray"] | None
-    start: Point | None
-    end: Point | None
-    label: str | None
-    dashed: bool | None
-    width: float | None
-    height: float | None
+    op: Literal["curve"]
+    points: list[Point] = Field(min_length=3, max_length=10)
+    label: str | None = Field(max_length=32)
+    color: Color
+    dashed: bool
+
+
+class PolygonOperation(StrictModel):
+    id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
+    op: Literal["polygon"]
+    points: list[Point] = Field(min_length=3, max_length=8)
+    label: str | None = Field(max_length=32)
+    color: Color
+
+
+class NotesOperation(StrictModel):
+    id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
+    op: Literal["notes"]
+    at: Point
+    title: str = Field(min_length=1, max_length=28)
+    lines: list[str] = Field(min_length=1, max_length=4)
+    color: Color
+
+
+class AxesOperation(StrictModel):
+    id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
+    op: Literal["axes"]
+    at: Point
+    width: float = Field(ge=12, le=55)
+    height: float = Field(ge=10, le=38)
+    x_label: str | None = Field(max_length=20)
+    y_label: str | None = Field(max_length=20)
+    color: Color
+
+
+class CalloutOperation(StrictModel):
+    id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
+    op: Literal["callout"]
+    around: Point
+    target: Point
+    label: str = Field(min_length=1, max_length=44)
+    color: Color
+
+
+BoardOperation = (
+    ClearOperation
+    | TextOperation
+    | LineOperation
+    | ShapeOperation
+    | DotOperation
+    | EmphasisOperation
+    | CurveOperation
+    | PolygonOperation
+    | NotesOperation
+    | AxesOperation
+    | CalloutOperation
+)
 
 
 class LessonBeat(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
-    goal: str = Field(min_length=1, max_length=220)
-    narration: str = Field(min_length=1, max_length=900)
-    notebook_note: str = Field(min_length=1, max_length=300)
-    board_ops: list[BoardOperation] = Field(min_length=1, max_length=6)
+    goal: str = Field(min_length=1, max_length=160)
+    narration: str = Field(min_length=1, max_length=500)
+    notebook_note: str = Field(min_length=1, max_length=220)
+    board_ops: list[BoardOperation] = Field(min_length=2, max_length=5)
 
 
 class LessonPlan(StrictModel):
-    title: str = Field(min_length=1, max_length=100)
-    lesson_kicker: str = Field(min_length=1, max_length=50)
-    board_intro: str = Field(min_length=1, max_length=220)
+    title: str = Field(min_length=1, max_length=80)
+    lesson_kicker: str = Field(min_length=1, max_length=42)
+    board_intro: str = Field(min_length=1, max_length=160)
     density: Literal["concise", "balanced", "detailed"]
-    beats: list[LessonBeat] = Field(min_length=1, max_length=4)
+    beats: list[LessonBeat] = Field(min_length=3, max_length=5)
 
 
 class LessonTurnRequest(StrictModel):
     input_id: UUID
     density_preference: Literal["adaptive", "concise", "balanced", "detailed"] = "adaptive"
+
+
+class LearnerMemory(StrictModel):
+    level: str | None = Field(default=None, max_length=100)
+    goals: list[str] = Field(default_factory=list, max_length=5)
+    mastered: list[str] = Field(default_factory=list, max_length=8)
+    struggling: list[str] = Field(default_factory=list, max_length=8)
+    pace_notes: str | None = Field(default=None, max_length=180)
+    last_topic: str | None = Field(default=None, max_length=100)
+
+
+class MemoryCoachResult(StrictModel):
+    memory: LearnerMemory
+    suggestions: list[str] = Field(min_length=3, max_length=3)

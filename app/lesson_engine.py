@@ -10,10 +10,10 @@ from typing import Any
 from uuid import uuid4
 import httpx
 from fastapi import HTTPException
-from app.config import AUDIO_DIRECTORY, CHALK_PLANNER_MODEL, CHALK_TTS_MODEL, CHALK_TTS_VOICE, OPENAI_API_KEY, UPLOADS_DIRECTORY
+from app.config import AUDIO_DIRECTORY, CHALK_PLANNER_MODEL, CHALK_REASONING_EFFORT, CHALK_TTS_MODEL, CHALK_TTS_VOICE, OPENAI_API_KEY, UPLOADS_DIRECTORY
 from app.board_layout import sanitize_operations
-from app.lesson_contracts import LessonBeat, LessonPlan, LessonTurnRequest
-from app.lesson_prompts import PLANNER_INSTRUCTIONS
+from app.lesson_contracts import LessonBeat, LessonPlan, LessonTurnRequest, MemoryCoachResult
+from app.lesson_prompts import MEMORY_COACH_INSTRUCTIONS, PLANNER_INSTRUCTIONS
 from app.repositories import LessonRepository
 from app.schemas import ArtifactCreate, NotebookEntryCreate
 
@@ -90,14 +90,16 @@ class OpenAIResponsesClient:
         self.headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         self.model = model
 
-    async def stream_plan(self, input_content: list[dict[str, Any]], board_state: dict[str, Any], density_preference: str) -> AsyncIterator[str]:
+    async def stream_plan(self, input_content: list[dict[str, Any]], board_state: dict[str, Any], density_preference: str, lesson_context: str) -> AsyncIterator[str]:
         payload = {
             "model": self.model,
             "stream": True,
             "instructions": PLANNER_INSTRUCTIONS,
-            "input": [{"role": "user", "content": input_content + [{"type": "input_text", "text": f"Current board state: {json.dumps(board_state)}\nDensity preference: {density_preference}"}]}],
+            "input": [{"role": "user", "content": input_content + [{"type": "input_text", "text": f"Recent lesson context:\n{lesson_context}\n\nCurrent board state: {json.dumps(board_state)}\nDensity preference: {density_preference}"}]}],
             "text": {"format": {"type": "json_schema", "name": "chalk_lesson_plan", "strict": True, "schema": LessonPlan.model_json_schema()}},
         }
+        if self.model.startswith("gpt-5.6"):
+            payload["reasoning"] = {"effort": CHALK_REASONING_EFFORT}
         async with httpx.AsyncClient(timeout=None) as client:
             async with client.stream("POST", "https://api.openai.com/v1/responses", headers=self.headers, json=payload) as response:
                 if response.is_error:
@@ -110,6 +112,28 @@ class OpenAIResponsesClient:
                     event = json.loads(line.removeprefix("data: "))
                     if event.get("type") == "response.output_text.delta":
                         yield event.get("delta", "")
+
+    async def update_memory(self, learner_name: str, question: str, taught: str, current_memory: dict[str, Any]) -> MemoryCoachResult:
+        payload = {
+            "model": self.model,
+            "instructions": MEMORY_COACH_INSTRUCTIONS,
+            "input": [{"role": "user", "content": [{"type": "input_text", "text": f"Learner: {learner_name}\nLearner asked: {question}\nChalk taught: {taught[:2400]}\nCurrent memory: {json.dumps(current_memory, ensure_ascii=False)[:1600]}"}]}],
+            "text": {"format": {"type": "json_schema", "name": "chalk_memory_update", "strict": True, "schema": MemoryCoachResult.model_json_schema()}},
+        }
+        if self.model.startswith("gpt-5.6"):
+            payload["reasoning"] = {"effort": "low"}
+        async with httpx.AsyncClient(timeout=90) as client:
+            response = await client.post("https://api.openai.com/v1/responses", headers=self.headers, json=payload)
+        if response.is_error:
+            raise HTTPException(502, f"Memory update failed ({response.status_code}).")
+        body = response.json()
+        output_text = "".join(
+            content.get("text", "")
+            for item in body.get("output", [])
+            for content in item.get("content", [])
+            if content.get("type") == "output_text"
+        )
+        return MemoryCoachResult.model_validate_json(output_text)
 
 
 class OpenAISpeechService:
@@ -154,6 +178,24 @@ class LessonTurnOrchestrator:
             input_content.append({"type": "input_text", "text": f"The learner circled board coordinates x={selection['x']:.1f}, y={selection['y']:.1f}. Address that selected area directly."})
 
         previous_board = self.repository.latest_artifact_payload(lesson_id, "board_state") or {"version": 0, "ops": []}
+        lesson = self.repository.get(lesson_id)
+        recent_entries = self.repository.list_notebook_entries(lesson_id)[-14:]
+        current_context = "\n".join(
+            f"{entry.entry_type}: {entry.content[:600]}"
+            for entry in recent_entries
+            if entry.id != request.input_id and entry.entry_type in {"learner_input", "lesson_transcript", "generated_note"}
+        ) or "No earlier conversation."
+        earlier_context = "No earlier lessons."
+        if lesson and lesson.profile_id:
+            profile = self.repository.get_profile(lesson.profile_id)
+            memories = self.repository.recent_profile_context(lesson.profile_id, lesson_id)
+            if memories:
+                earlier_context = "\n".join(f"{title}: {entry.content[:300]}" for entry, title in reversed(memories))
+            learner_name = profile.name if profile else "the learner"
+        else:
+            learner_name = "the learner"
+        learner_memory = self.repository.get_profile_memory(lesson.profile_id) if lesson and lesson.profile_id else {}
+        lesson_context = f"Learner: {learner_name}\nStored learner memory:\n{json.dumps(learner_memory, ensure_ascii=False)}\n\nCurrent lesson:\n{current_context}\n\nRelevant earlier lessons:\n{earlier_context}"
         board_ops = list(previous_board["ops"])
         board_version = previous_board["version"]
         parser = LessonStepParser()
@@ -163,7 +205,7 @@ class LessonTurnOrchestrator:
         yield "turn.started", {"input_id": str(request.input_id), "board_version": board_version}
 
         try:
-            async for delta in planner.stream_plan(input_content, previous_board, request.density_preference):
+            async for delta in planner.stream_plan(input_content, previous_board, request.density_preference, lesson_context):
                 raw_plan += delta
                 for beat in parser.feed(delta):
                     pending_steps.append(PendingStep(beat=beat, audio_task=asyncio.create_task(speech.synthesize(beat.narration))))
@@ -187,14 +229,27 @@ class LessonTurnOrchestrator:
 
         self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="lesson_plan", model=CHALK_PLANNER_MODEL, payload={"raw": raw_plan}))
         self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="board_state", payload={"version": board_version, "ops": board_ops}))
+        self.repository.update_status(lesson_id, "saved")
         yield "turn.completed", {"board_version": board_version}
+        if lesson and lesson.profile_id:
+            try:
+                plan = LessonPlan.model_validate_json(raw_plan)
+                taught = " ".join(beat.narration for beat in plan.beats)
+                coach = await planner.update_memory(learner_name, learner_input.content, taught, learner_memory)
+                self.repository.update_profile_memory(lesson.profile_id, coach.memory.model_dump(mode="json"))
+                yield "memory.updated", {"memory": coach.memory.model_dump(mode="json"), "suggestions": coach.suggestions}
+            except (httpx.HTTPError, HTTPException, ValueError):
+                pass
 
     async def _emit_step(self, lesson_id, pending: PendingStep, board_version: int, board_ops: list[dict[str, Any]]) -> tuple[tuple[str, dict[str, Any]], int]:
         try:
             audio = await pending.audio_task
         except httpx.HTTPError as error:
             return ("turn.failed", {"message": f"Voice generation failed: {error}"}), board_version
-        serialized_ops = sanitize_operations([operation.model_dump(mode="json") for operation in pending.beat.board_ops])
+        raw_operations = [operation.model_dump(mode="json") for operation in pending.beat.board_ops]
+        for index, operation in enumerate(raw_operations, start=1):
+            operation["id"] = f"v{board_version + index}-{operation['id']}"
+        serialized_ops = sanitize_operations(raw_operations, existing_operations=board_ops)
         for operation in serialized_ops:
             if operation["op"] == "clear":
                 board_ops.clear()
@@ -204,8 +259,9 @@ class LessonTurnOrchestrator:
         clip = self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="speech_clip", model=CHALK_TTS_MODEL, payload=audio))
         self.repository.add_notebook_entry(lesson_id, NotebookEntryCreate(entry_type="generated_note", content=pending.beat.notebook_note))
         self.repository.add_notebook_entry(lesson_id, NotebookEntryCreate(entry_type="lesson_transcript", content=pending.beat.narration))
-        self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="lesson_beat", model=CHALK_PLANNER_MODEL, payload={"beat": pending.beat.model_dump(mode="json"), "audio_clip_id": str(clip.id)}))
-        return ("step.ready", {"beat_id": pending.beat.id, "goal": pending.beat.goal, "narration": pending.beat.narration, "notebook_note": pending.beat.notebook_note, "operations": serialized_ops, "audio_url": f"/api/v1/lessons/{lesson_id}/audio/{clip.id}"}), board_version
+        board_snapshot = [dict(operation) for operation in board_ops]
+        self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="lesson_beat", model=CHALK_PLANNER_MODEL, payload={"beat": pending.beat.model_dump(mode="json"), "board_snapshot": board_snapshot, "board_version": board_version, "audio_clip_id": str(clip.id)}))
+        return ("step.ready", {"beat_id": pending.beat.id, "goal": pending.beat.goal, "narration": pending.beat.narration, "notebook_note": pending.beat.notebook_note, "operations": serialized_ops, "board_snapshot": board_snapshot, "board_version": board_version, "audio_url": f"/api/v1/lessons/{lesson_id}/audio/{clip.id}"}), board_version
 
     def _image_content(self, attachment: dict[str, Any]) -> dict[str, Any]:
         path = UPLOADS_DIRECTORY / attachment["stored_name"]
