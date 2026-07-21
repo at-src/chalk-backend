@@ -1,15 +1,17 @@
 import json
+import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import UUID, uuid4
 import httpx
-from fastapi import Depends, FastAPI, File, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
-from app.config import ALLOWED_ORIGINS, API_PREFIX, AUDIO_DIRECTORY, CHALK_REALTIME_MODEL, OPENAI_API_KEY, UPLOADS_DIRECTORY
+from app.config import ALLOWED_ORIGINS, API_PREFIX, AUDIO_DIRECTORY, CHALK_REALTIME_MODEL, DEMO_ACCESS_CODE, OPENAI_API_KEY, UPLOADS_DIRECTORY
 from app.database import Base, engine, get_session
 from app.models import LLMArtifact
 from app.repositories import LessonRepository
@@ -34,6 +36,26 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.middleware("http")
+async def require_demo_access(request: Request, call_next):
+    path = request.url.path
+    public_asset = request.method == "GET" and ("/audio/" in path or "/attachments/" in path)
+    if not DEMO_ACCESS_CODE or request.method == "OPTIONS" or path == "/health" or path == f"{API_PREFIX}/access" or public_asset:
+        return await call_next(request)
+    if path.startswith(API_PREFIX):
+        supplied = request.headers.get("X-Chalk-Demo-Access", "")
+        if not secrets.compare_digest(supplied, DEMO_ACCESS_CODE):
+            return JSONResponse({"detail": "Valid Chalk demo access is required."}, status_code=401)
+    return await call_next(request)
+
+@app.post(f"{API_PREFIX}/access")
+async def verify_demo_access(payload: dict):
+    supplied = str(payload.get("access_code", ""))
+    if DEMO_ACCESS_CODE and not secrets.compare_digest(supplied, DEMO_ACCESS_CODE):
+        raise HTTPException(401, "That access code is not valid.")
+    return {"status": "ok"}
+
 def repository(session: Session = Depends(get_session)): return LessonRepository(session)
 
 def sse(event: str, payload: dict): return f"event: {event}\ndata: {json.dumps(payload)}\n\n"

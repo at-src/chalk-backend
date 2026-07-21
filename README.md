@@ -18,6 +18,10 @@ For deployment, set `CHALK_ALLOWED_ORIGINS` to the comma-separated frontend
 origins allowed to call the API, such as `https://chalk.vercel.app`. Localhost
 origins remain the default when this variable is omitted.
 
+Set `CHALK_DEMO_ACCESS_CODE` on a public judging deployment. Chalk requires the
+same code before the classroom loads and sends it only in API request headers;
+the value itself is never committed to Git or bundled into the frontend.
+
 ## EC2 deployment
 
 The `deploy/` directory contains the `systemd` service and Caddy reverse-proxy
