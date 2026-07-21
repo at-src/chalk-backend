@@ -12,7 +12,7 @@ from app.config import API_PREFIX, AUDIO_DIRECTORY, OPENAI_API_KEY, UPLOADS_DIRE
 from app.database import Base, engine, get_session
 from app.models import LLMArtifact
 from app.repositories import LessonRepository
-from app.schemas import ArtifactCreate, AttachmentRead, LearnerInputCreate, LearnerInputRead, LessonCreate, LessonRead, NotebookEntryCreate
+from app.schemas import ArtifactCreate, AttachmentRead, LearnerInputCreate, LearnerInputRead, LessonCreate, LessonRead, NotebookEntryCreate, NotebookEntryRead
 from app.services import LessonService
 from app.lesson_contracts import LessonTurnRequest
 from app.lesson_engine import LessonTurnOrchestrator
@@ -85,6 +85,10 @@ def health(): return {"status": "ok"}
 def create_lesson(data: LessonCreate, repo: LessonRepository = Depends(repository)): return repo.create(data)
 @app.get(f"{API_PREFIX}/lessons", response_model=list[LessonRead])
 def list_lessons(repo: LessonRepository = Depends(repository)): return repo.list()
+@app.get(f"{API_PREFIX}/lessons/{{lesson_id}}/notebook-entries", response_model=list[NotebookEntryRead])
+def list_notebook_entries(lesson_id: UUID, repo: LessonRepository = Depends(repository)):
+    LessonService(repo).lesson_or_404(lesson_id)
+    return repo.list_notebook_entries(lesson_id)
 @app.post(f"{API_PREFIX}/lessons/{{lesson_id}}/attachments", response_model=AttachmentRead, status_code=201)
 async def upload_attachment(lesson_id: UUID, image: UploadFile = File(...), repo: LessonRepository = Depends(repository)):
     LessonService(repo).lesson_or_404(lesson_id)

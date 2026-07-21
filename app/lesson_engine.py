@@ -145,6 +145,9 @@ class LessonTurnOrchestrator:
         input_content = [{"type": "input_text", "text": learner_input.content}]
         for attachment in self.repository.get_input_attachments(lesson_id, request.input_id):
             input_content.append(self._image_content(attachment))
+        selection = self.repository.get_input_board_selection(lesson_id, request.input_id)
+        if selection:
+            input_content.append({"type": "input_text", "text": f"The learner circled board coordinates x={selection['x']:.1f}, y={selection['y']:.1f}. Address that selected area directly."})
 
         previous_board = self.repository.latest_artifact_payload(lesson_id, "board_state") or {"version": 0, "ops": []}
         board_ops = list(previous_board["ops"])
