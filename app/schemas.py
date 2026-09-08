@@ -56,10 +56,22 @@ class LessonSnapshot(BaseModel):
     lesson_pages: list[LessonPageSnapshot]
     sources: list[LessonSourceRead]
 
+class BoardSelectionPoint(BaseModel):
+    x: float = Field(ge=0, le=100)
+    y: float = Field(ge=0, le=75)
+
 class BoardSelection(BaseModel):
     x: float = Field(ge=0, le=100)
     y: float = Field(ge=0, le=75)
+    left: float | None = Field(default=None, ge=0, le=100)
+    top: float | None = Field(default=None, ge=0, le=75)
+    right: float | None = Field(default=None, ge=0, le=100)
+    bottom: float | None = Field(default=None, ge=0, le=75)
+    points: list[BoardSelectionPoint] = Field(default_factory=list, max_length=120)
     page_number: int | None = Field(default=None, ge=1)
+    source: str | None = Field(default=None, pattern="^(board_text|user_ink)$")
+    element_id: str | None = Field(default=None, max_length=100)
+    label: str | None = Field(default=None, max_length=160)
 
 class LearnerInputCreate(BaseModel):
     text: str = Field(min_length=1, max_length=12_000)

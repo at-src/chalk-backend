@@ -48,6 +48,7 @@ class LineOperation(StrictModel):
     start: Point
     end: Point
     label: str | None = Field(max_length=32)
+    label_at: Point | None
     color: Color
     dashed: bool
 
@@ -67,6 +68,7 @@ class DotOperation(StrictModel):
     op: Literal["dot"]
     at: Point
     label: str | None = Field(max_length=32)
+    label_at: Point | None
     color: Color
 
 
@@ -83,6 +85,7 @@ class CurveOperation(StrictModel):
     op: Literal["curve"]
     points: list[Point] = Field(min_length=3, max_length=10)
     label: str | None = Field(max_length=32)
+    label_at: Point | None
     color: Color
     dashed: bool
 
@@ -95,10 +98,25 @@ class PolygonOperation(StrictModel):
     color: Color
 
 
+class SketchStroke(StrictModel):
+    points: list[Point] = Field(min_length=2, max_length=20)
+    closed: bool
+
+
+class SketchOperation(StrictModel):
+    id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
+    op: Literal["sketch"]
+    strokes: list[SketchStroke] = Field(min_length=1, max_length=10)
+    label: str | None = Field(max_length=32)
+    label_at: Point | None
+    color: Color
+
+
 class NotesOperation(StrictModel):
     id: str = Field(pattern=r"^[a-z0-9_-]{1,48}$")
     op: Literal["notes"]
     at: Point
+    width: float = Field(ge=18, le=40)
     title: str = Field(min_length=1, max_length=28)
     lines: list[str] = Field(min_length=1, max_length=4)
     color: Color
@@ -120,6 +138,7 @@ class CalloutOperation(StrictModel):
     op: Literal["callout"]
     around: Point
     target: Point
+    label_at: Point
     label: str = Field(min_length=1, max_length=44)
     color: Color
 
@@ -134,6 +153,7 @@ BoardOperation = (
     | EmphasisOperation
     | CurveOperation
     | PolygonOperation
+    | SketchOperation
     | NotesOperation
     | AxesOperation
     | CalloutOperation
@@ -145,7 +165,13 @@ class LessonBeat(StrictModel):
     goal: str = Field(min_length=1, max_length=160)
     narration: str = Field(min_length=1, max_length=500)
     notebook_note: str = Field(min_length=1, max_length=220)
-    board_ops: list[BoardOperation] = Field(min_length=2, max_length=5)
+    layout_mode: Literal["diagram", "equations", "graph", "flow", "comparison"]
+    page_break_before: bool
+    board_ops: list[BoardOperation] = Field(min_length=1, max_length=8)
+
+
+class BoardRenderResult(StrictModel):
+    board_ops: list[BoardOperation] = Field(min_length=1, max_length=8)
 
 
 class LessonSource(StrictModel):

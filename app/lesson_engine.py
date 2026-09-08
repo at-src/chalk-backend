@@ -12,8 +12,8 @@ from uuid import uuid4
 import httpx
 from fastapi import HTTPException
 from app.config import AUDIO_DIRECTORY, CHALK_PLANNER_MODEL, CHALK_REASONING_EFFORT, CHALK_TTS_MODEL, CHALK_TTS_VOICE, OPENAI_API_KEY, UPLOADS_DIRECTORY
-from app.board_layout import board_should_turn_page, operations_near_point, sanitize_operations
-from app.lesson_contracts import LessonBeat, LessonPlan, LessonTurnRequest, MemoryCoachResult
+from app.board_layout import board_should_turn_page, occupied_coordinate_ledger, operations_in_bounds, operations_near_point, page_start_is_self_contained, sanitize_operations
+from app.lesson_contracts import BoardRenderResult, LessonBeat, LessonPlan, LessonTurnRequest, MemoryCoachResult
 from app.lesson_prompts import MEMORY_COACH_INSTRUCTIONS, PLANNER_INSTRUCTIONS
 from app.repositories import LessonRepository
 from app.schemas import ArtifactCreate, NotebookEntryCreate
@@ -93,11 +93,12 @@ class OpenAIResponsesClient:
         self.web_sources: list[str] = []
 
     async def stream_plan(self, input_content: list[dict[str, Any]], board_state: dict[str, Any], density_preference: str, lesson_context: str) -> AsyncIterator[str]:
+        occupancy = occupied_coordinate_ledger(board_state.get("ops") or [])
         payload = {
             "model": self.model,
             "stream": True,
             "instructions": PLANNER_INSTRUCTIONS,
-            "input": [{"role": "user", "content": input_content + [{"type": "input_text", "text": f"Recent lesson context:\n{lesson_context}\n\nCurrent board state: {json.dumps(board_state)}\nDensity preference: {density_preference}"}]}],
+            "input": [{"role": "user", "content": input_content + [{"type": "input_text", "text": f"Recent lesson context:\n{lesson_context}\n\nCurrent board state: {json.dumps(board_state)}\n\nOccupied-coordinate ledger (unavailable rectangles as [left, top, right, bottom]): {json.dumps(occupancy)}\nDensity preference: {density_preference}"}]}],
             "text": {"format": {"type": "json_schema", "name": "chalk_lesson_plan", "strict": True, "schema": LessonPlan.model_json_schema()}},
             "tools": [{"type": "web_search", "search_context_size": "medium"}, {"type": "code_interpreter", "container": {"type": "auto"}}],
             "tool_choice": "auto",
@@ -147,7 +148,6 @@ class OpenAIResponsesClient:
         )
         return MemoryCoachResult.model_validate_json(output_text)
 
-
 class OpenAISpeechService:
     def __init__(self, api_key: str):
         self.headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
@@ -163,10 +163,50 @@ class OpenAISpeechService:
         return {"stored_name": stored_name, "media_type": "audio/mpeg", "text": text, "voice": CHALK_TTS_VOICE}
 
 
+def _board_context(operations: list[dict[str, Any]]) -> str:
+    if not operations:
+        return "(empty)"
+    parts: list[str] = []
+    for operation in operations[-16:]:
+        kind = str(operation.get("op") or "")
+        if kind == "clear":
+            parts = []
+            continue
+        bits = [kind]
+        label = operation.get("text") or operation.get("label") or operation.get("title") or operation.get("latex")
+        if label:
+            bits.append(json.dumps(str(label)[:32], ensure_ascii=False))
+        point = operation.get("at")
+        if point:
+            bits.append(f"at[{round(point['x'])},{round(point['y'])}]")
+        elif operation.get("points"):
+            xs = [point["x"] for point in operation["points"]]
+            ys = [point["y"] for point in operation["points"]]
+            bits.append(f"area[{round(min(xs))},{round(min(ys))}-{round(max(xs))},{round(max(ys))}]")
+        elif operation.get("strokes"):
+            points = [point for stroke in operation["strokes"] for point in stroke.get("points") or []]
+            if points:
+                xs = [point["x"] for point in points]
+                ys = [point["y"] for point in points]
+                bits.append(f"area[{round(min(xs))},{round(min(ys))}-{round(max(xs))},{round(max(ys))}]")
+        elif operation.get("start") and operation.get("end"):
+            start, end = operation["start"], operation["end"]
+            bits.append(f"[{round(start['x'])},{round(start['y'])}]->[{round(end['x'])},{round(end['y'])}]")
+        if operation.get("width"):
+            bits.append(f"w{round(operation['width'])}h{round(operation.get('height', 0))}")
+        parts.append(" ".join(bits))
+    return "; ".join(parts) if parts else "(empty)"
+
+
+async def _use_planned_board(beat: LessonBeat) -> BoardRenderResult:
+    return BoardRenderResult(board_ops=beat.board_ops)
+
+
 @dataclass
 class PendingStep:
     beat: LessonBeat
     audio_task: asyncio.Task[dict[str, Any]]
+    board_task: asyncio.Task[BoardRenderResult]
 
 
 class LessonTurnOrchestrator:
@@ -200,10 +240,17 @@ class LessonTurnOrchestrator:
                     if artifact_page == int(selected_page):
                         selected_board = {"page_number": selected_page, "ops": payload.get("board_snapshot", [])}
                         break
-            resolved = operations_near_point(selected_board.get("ops", []), selection["x"], selection["y"])
+            has_area = all(selection.get(key) is not None for key in ("left", "top", "right", "bottom"))
+            element_id = selection.get("element_id")
+            exact = [operation for operation in selected_board.get("ops", []) if element_id and operation.get("id") == element_id]
+            resolved = [{"id": operation.get("id", ""), "type": operation.get("op", ""), "label": str(operation.get("text") or operation.get("label") or operation.get("title") or operation.get("latex") or operation.get("op", ""))[:90]} for operation in exact]
+            if not resolved:
+                resolved = operations_in_bounds(selected_board.get("ops", []), selection["left"], selection["top"], selection["right"], selection["bottom"]) if has_area else operations_near_point(selected_board.get("ops", []), selection["x"], selection["y"])
             detail = f" Nearby board elements: {json.dumps(resolved, ensure_ascii=False)}." if resolved else " No nearby labeled element was resolved, so use the coordinate and board state carefully."
             page_detail = f" on Board {selected_page}" if selected_page else ""
-            input_content.append({"type": "input_text", "text": f"The learner selected board coordinates x={selection['x']:.1f}, y={selection['y']:.1f}{page_detail}.{detail} Address the selected area directly. Selected board state: {json.dumps(selected_board, ensure_ascii=False)}"})
+            area_detail = f" with bounds left={selection['left']:.1f}, top={selection['top']:.1f}, right={selection['right']:.1f}, bottom={selection['bottom']:.1f}" if has_area else ""
+            selected_kind = "one of their own pen strokes in the attached board image" if selection.get("source") == "user_ink" else f"the board text {json.dumps(selection.get('label') or '', ensure_ascii=False)}"
+            input_content.append({"type": "input_text", "text": f"The learner selected {selected_kind} at x={selection['x']:.1f}, y={selection['y']:.1f}{area_detail}{page_detail}.{detail} Address that selected object directly. Selected board state: {json.dumps(selected_board, ensure_ascii=False)}"})
             self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="board_selection_resolution", payload={"notebook_entry_id": str(request.input_id), "selection": selection, "board_page": selected_page, "elements": resolved}))
 
         lesson = self.repository.get(lesson_id)
@@ -237,7 +284,8 @@ class LessonTurnOrchestrator:
             async for delta in planner.stream_plan(input_content, previous_board, request.density_preference, lesson_context):
                 raw_plan += delta
                 for beat in parser.feed(delta):
-                    pending_steps.append(PendingStep(beat=beat, audio_task=asyncio.create_task(speech.synthesize(beat.narration))))
+                    board_task = asyncio.create_task(_use_planned_board(beat))
+                    pending_steps.append(PendingStep(beat=beat, audio_task=asyncio.create_task(speech.synthesize(beat.narration)), board_task=board_task))
                 metadata = parser.metadata()
                 if metadata and not emitted_lesson:
                     yield "lesson.ready", metadata
@@ -248,6 +296,7 @@ class LessonTurnOrchestrator:
         except asyncio.CancelledError:
             for pending in pending_steps:
                 pending.audio_task.cancel()
+                pending.board_task.cancel()
             raise
         except (httpx.HTTPError, ValueError) as error:
             yield "turn.failed", {"message": f"Unable to generate this lesson: {error}"}
@@ -263,6 +312,7 @@ class LessonTurnOrchestrator:
         except asyncio.CancelledError:
             for pending in pending_steps:
                 pending.audio_task.cancel()
+                pending.board_task.cancel()
             raise
 
         self.repository.add_artifact(lesson_id, ArtifactCreate(artifact_type="lesson_plan", model=CHALK_PLANNER_MODEL, payload={"raw": raw_plan}))
@@ -298,15 +348,37 @@ class LessonTurnOrchestrator:
             audio = await pending.audio_task
         except httpx.HTTPError as error:
             return ("turn.failed", {"message": f"Voice generation failed: {error}"}), board_version, board_page
-        raw_operations = [operation.model_dump(mode="json") for operation in pending.beat.board_ops]
+        try:
+            rendered = await pending.board_task
+            raw_operations = [operation.model_dump(mode="json") for operation in rendered.board_ops]
+        except (httpx.HTTPError, HTTPException, ValueError):
+            raw_operations = [operation.model_dump(mode="json") for operation in pending.beat.board_ops]
+        if pending.beat.layout_mode == "equations":
+            equations = [operation for operation in raw_operations if operation.get("op") == "equation"]
+            existing_equations = [operation for operation in board_ops if operation.get("op") == "equation" and operation.get("at")]
+            next_row = 20 if not existing_equations else max(operation["at"]["y"] for operation in existing_equations) + 10
+            for index, operation in enumerate(equations):
+                operation["at"] = {"x": 50, "y": next_row + index * 10}
+                operation["width"] = 82
+                operation["align"] = "center"
         for index, operation in enumerate(raw_operations, start=1):
-            operation["id"] = f"v{board_version + index}-{operation['id']}"
+            operation["id"] = f"v{board_version + index}-{operation['id']}"[:48]
         clean_page_ops = sanitize_operations(raw_operations, existing_operations=[])
-        requested_page_turn = bool(board_ops and any(operation["op"] == "clear" for operation in raw_operations))
-        automatic_page_turn = board_should_turn_page(board_ops, clean_page_ops)
-        if requested_page_turn or automatic_page_turn:
+        content_ops = [operation for operation in raw_operations if operation["op"] != "clear"]
+        summary_only = bool(content_ops and all(operation["op"] == "notes" for operation in content_ops))
+        requested_page_turn = bool(board_ops and not summary_only and any(operation["op"] == "clear" for operation in raw_operations))
+        planned_page_turn = bool(board_ops and pending.beat.page_break_before and page_start_is_self_contained(clean_page_ops))
+        automatic_page_turn = bool(not summary_only and board_should_turn_page(board_ops, clean_page_ops))
+        if requested_page_turn or planned_page_turn or automatic_page_turn:
             board_page += 1
-            content_ops = [operation for operation in raw_operations if operation["op"] != "clear"]
+            if pending.beat.layout_mode == "equations":
+                equations = [operation for operation in content_ops if operation.get("op") == "equation" and operation.get("at")]
+                if equations:
+                    first_y = min(operation["at"]["y"] for operation in equations)
+                    for operation in equations:
+                        operation["at"] = {"x": 50, "y": 20 + operation["at"]["y"] - first_y}
+                        operation["width"] = 82
+                        operation["align"] = "center"
             serialized_ops = [{"id": f"v{board_version + 1}-page-{board_page}", "op": "clear"}, *sanitize_operations(content_ops, existing_operations=[])]
         else:
             serialized_ops = sanitize_operations(raw_operations, existing_operations=board_ops)
